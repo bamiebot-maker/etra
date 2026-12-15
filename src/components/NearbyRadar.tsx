@@ -8,14 +8,14 @@ interface NearbyRadarProps {
 }
 
 const ORBIT_POSITIONS = [
-  'top-[16%] left-[22%]',
-  'top-[22%] right-[16%]',
-  'bottom-[20%] left-[18%]',
-  'bottom-[18%] right-[20%]',
+  'top-[16%] left-[20%]',
+  'top-[22%] right-[15%]',
+  'bottom-[20%] left-[17%]',
+  'bottom-[18%] right-[19%]',
 ];
 
 export const NearbyRadar: React.FC<NearbyRadarProps> = ({ peers, onSelectPeer }) => {
-  const [bleStatus, setBleStatus] = useState<string>('Proximity Radar Active · Ready for Tap');
+  const [bleStatus, setBleStatus] = useState<string>('Nearby Radar Active · Tap any person or shop to pay');
   const [scanningBle, setScanningBle] = useState(false);
 
   const triggerWebBluetooth = async () => {
@@ -24,17 +24,15 @@ export const NearbyRadar: React.FC<NearbyRadarProps> = ({ peers, onSelectPeer })
       bluetooth?: { requestDevice: (opts: unknown) => Promise<{ name?: string }> };
     };
     if (!nav.bluetooth) {
-      setBleStatus('Web Bluetooth unavailable in this browser — using Kugo Local Proximity Radar.');
+      setBleStatus('Bluetooth is unavailable in this browser — using Kugo Nearby Radar.');
       setTimeout(() => setScanningBle(false), 900);
       return;
     }
     try {
-      const device = await nav.bluetooth.requestDevice({
-        acceptAllDevices: true,
-      });
-      setBleStatus(`Paired Bluetooth beacon: ${device.name || 'Nearby Kugo Device'} — tap a peer below to pay.`);
+      const device = await nav.bluetooth.requestDevice({ acceptAllDevices: true });
+      setBleStatus(`Found Bluetooth device: ${device.name || 'Nearby Kugo User'} — tap a person below to pay.`);
     } catch {
-      setBleStatus('Bluetooth picker closed — Kugo Proximity Radar stays live below.');
+      setBleStatus('Bluetooth picker closed — Kugo Nearby Radar stays live below.');
     } finally {
       setScanningBle(false);
     }
@@ -42,49 +40,47 @@ export const NearbyRadar: React.FC<NearbyRadarProps> = ({ peers, onSelectPeer })
 
   return (
     <div className="space-y-5">
-      <div className="glass-card rounded-3xl p-5 sm:p-6">
+      <div className="app-card rounded-3xl p-5 sm:p-6">
         <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
           <div>
-            <div className="inline-flex items-center gap-1.5 rounded-full border border-fiber-500/30 bg-fiber-500/10 px-2.5 py-0.5 text-[11px] font-semibold text-fiber-400">
+            <div className="inline-flex items-center gap-1.5 rounded-full border border-amber-200 bg-amber-50 px-2.5 py-0.5 text-[11px] font-bold text-amber-700">
               <Radio className="h-3 w-3 animate-pulse" />
-              Nearby Tap Discovery
+              Nearby Tap
             </div>
-            <h2 className="mt-2 text-xl font-bold text-white">Pay People & Merchants Around You</h2>
-            <p className="mt-1 text-xs text-zinc-400">
-              Discover nearby Kugo users via Bluetooth or local proximity — no wallet addresses, no typing.
+            <h2 className="mt-2 text-xl font-extrabold text-slate-900">Pay People &amp; Shops Around You</h2>
+            <p className="mt-1 text-xs text-slate-500">
+              Discover nearby Kugo users over Bluetooth or local proximity — no typing needed.
             </p>
           </div>
           <button
             type="button"
             onClick={triggerWebBluetooth}
             disabled={scanningBle}
-            className="inline-flex items-center justify-center gap-2 rounded-xl border border-fiber-500/40 bg-fiber-500/15 px-4 py-2.5 text-xs font-bold text-fiber-400 hover:bg-fiber-500/25 transition shrink-0"
+            className="inline-flex items-center justify-center gap-2 rounded-xl amber-pill-gradient px-4 py-2.5 text-xs font-extrabold text-slate-950 hover:opacity-95 transition shrink-0 shadow-sm"
           >
             <Bluetooth className={`h-4 w-4 ${scanningBle ? 'animate-spin' : ''}`} />
-            {scanningBle ? 'Scanning BLE…' : 'Scan Bluetooth'}
+            {scanningBle ? 'Scanning Bluetooth…' : 'Scan Bluetooth'}
           </button>
         </div>
 
-        {/* Animated Concentric Radar */}
-        <div className="relative mx-auto mt-6 flex h-72 w-full max-w-md items-center justify-center overflow-hidden rounded-3xl border border-white/10 bg-[#050810]">
-          <div className="absolute h-64 w-64 rounded-full border border-fiber-500/15" />
-          <div className="absolute h-44 w-44 rounded-full border border-fiber-500/25" />
-          <div className="absolute h-24 w-24 rounded-full border border-fiber-500/35" />
+        {/* Radar */}
+        <div className="relative mx-auto mt-6 flex h-72 w-full max-w-md items-center justify-center overflow-hidden rounded-3xl border border-slate-200 bg-[#141311]">
+          <div className="absolute h-64 w-64 rounded-full border border-amber-500/20" />
+          <div className="absolute h-44 w-44 rounded-full border border-amber-500/30" />
+          <div className="absolute h-24 w-24 rounded-full border border-amber-500/40" />
           <div
             className="animate-radar absolute h-64 w-64 rounded-full"
             style={{
               background:
-                'conic-gradient(from 0deg, rgba(16,217,152,0.28) 0deg, rgba(16,217,152,0.0) 70deg, transparent 360deg)',
+                'conic-gradient(from 0deg, rgba(245,158,11,0.34) 0deg, rgba(245,158,11,0.0) 70deg, transparent 360deg)',
             }}
           />
 
-          {/* Center self node */}
-          <div className="relative z-10 flex h-14 w-14 flex-col items-center justify-center rounded-full border-2 border-fiber-400 bg-surface-900 shadow-glow">
-            <Sparkles className="h-5 w-5 text-fiber-400" />
-            <span className="text-[9px] font-bold uppercase tracking-wider text-fiber-400">You</span>
+          <div className="relative z-10 flex h-14 w-14 flex-col items-center justify-center rounded-full border-2 border-amber-400 bg-zinc-900 shadow-lg">
+            <Sparkles className="h-5 w-5 text-amber-400" />
+            <span className="text-[9px] font-bold uppercase tracking-wider text-amber-300">You</span>
           </div>
 
-          {/* Orbiting nearby peers */}
           {peers.slice(0, 4).map((peer, idx) => (
             <button
               key={peer.handle}
@@ -93,28 +89,27 @@ export const NearbyRadar: React.FC<NearbyRadarProps> = ({ peers, onSelectPeer })
               className={`group absolute z-20 flex flex-col items-center ${ORBIT_POSITIONS[idx % ORBIT_POSITIONS.length]}`}
             >
               <div
-                className={`flex h-11 w-11 items-center justify-center rounded-full bg-gradient-to-br ${peer.avatarGradient} text-sm font-bold text-white ring-2 ring-white/20 group-hover:scale-110 group-hover:ring-fiber-400 transition shadow-lg`}
+                className={`flex h-11 w-11 items-center justify-center rounded-full bg-gradient-to-br ${peer.avatarGradient} text-sm font-bold text-white ring-2 ring-white/30 group-hover:scale-110 group-hover:ring-amber-400 transition shadow-lg`}
               >
                 {peer.displayName.slice(0, 2).toUpperCase()}
               </div>
-              <span className="mt-1 rounded-full bg-black/80 px-2 py-0.5 text-[10px] font-semibold text-white border border-white/10">
+              <span className="mt-1 rounded-full bg-black/85 px-2.5 py-0.5 text-[10px] font-semibold text-white border border-white/15">
                 @{peer.handle} · {peer.distanceMeters ?? 10}m
               </span>
             </button>
           ))}
         </div>
 
-        <p className="mt-3 text-center text-xs text-zinc-400">{bleStatus}</p>
+        <p className="mt-3 text-center text-xs text-slate-500">{bleStatus}</p>
       </div>
 
-      {/* Nearby Cards List */}
       <div className="grid gap-3 sm:grid-cols-2">
         {peers.map((peer) => (
           <button
             key={peer.handle}
             type="button"
             onClick={() => onSelectPeer(peer)}
-            className="glass-card flex items-center justify-between rounded-2xl p-4 text-left hover:border-fiber-500/40 transition group"
+            className="app-card flex items-center justify-between rounded-2xl p-4 text-left hover:border-amber-400 transition group"
           >
             <div className="flex items-center gap-3 min-w-0">
               <div
@@ -124,19 +119,19 @@ export const NearbyRadar: React.FC<NearbyRadarProps> = ({ peers, onSelectPeer })
               </div>
               <div className="min-w-0">
                 <div className="flex items-center gap-1.5">
-                  <span className="font-bold text-sm text-white truncate">{peer.displayName}</span>
+                  <span className="font-bold text-sm text-slate-900 truncate">{peer.displayName}</span>
                   {peer.role === 'merchant' && (
-                    <span className="inline-flex items-center gap-0.5 rounded-md bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-amber-300">
-                      <Store className="h-2.5 w-2.5" /> POS
+                    <span className="inline-flex items-center gap-0.5 rounded-md bg-amber-100 px-1.5 py-0.5 text-[10px] font-bold text-amber-700">
+                      <Store className="h-2.5 w-2.5" /> Shop
                     </span>
                   )}
                 </div>
-                <div className="text-xs text-zinc-400 truncate">
+                <div className="text-xs text-slate-500 truncate">
                   @{peer.handle} · {peer.flag} {peer.homeCurrency} · {peer.distanceMeters ?? 12}m away
                 </div>
               </div>
             </div>
-            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-fiber-500/15 text-fiber-400 group-hover:bg-fiber-500 group-hover:text-black transition">
+            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-amber-50 text-amber-600 group-hover:bg-amber-500 group-hover:text-slate-950 transition">
               <Send className="h-4 w-4" />
             </div>
           </button>

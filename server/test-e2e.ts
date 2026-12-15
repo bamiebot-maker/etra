@@ -33,11 +33,12 @@ async function run() {
     });
     assert.equal(badHandle.status, 400);
 
+    const uniqueHandle = `kugo_qa_${Date.now().toString(36)}`;
     const reg = await fetch(`${base}/api/users/register`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        handle: 'kugo_tester',
+        handle: uniqueHandle,
         displayName: 'Kugo QA Tester',
         homeCurrency: 'NGN',
         city: 'Lagos',
@@ -45,12 +46,12 @@ async function run() {
     });
     assert.equal(reg.status, 201);
     const regBody = await reg.json();
-    assert.equal(regBody.user.handle, 'kugo_tester');
+    assert.equal(regBody.user.handle, uniqueHandle);
 
     const dup = await fetch(`${base}/api/users/register`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ handle: 'kugo_tester', displayName: 'Dup', homeCurrency: 'NGN' }),
+      body: JSON.stringify({ handle: uniqueHandle, displayName: 'Dup', homeCurrency: 'NGN' }),
     });
     assert.equal(dup.status, 409);
     console.log('  ✓ 3. POST /api/users/register + 400 invalid + 409 duplicate guards verified');
@@ -162,7 +163,21 @@ async function run() {
     assert.equal(badSelf.status, 400);
     console.log('  ✓ 9. Self-payment guard (400) verified');
 
-    console.log('\nALL 9 KUGO E2E CHECKS PASSED!');
+    // 10. Real wallet binding endpoint
+    const bindRes = await fetch(`${base}/api/users/ibrahim/wallet`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        address: '0x71C7656EC7ab88b098defB751B7401B5f6d8976F',
+        provider: 'MetaMask / EVM (CKB Omnilock)',
+      }),
+    });
+    assert.equal(bindRes.status, 200);
+    const bindData = await bindRes.json();
+    assert.equal(bindData.user.connectedWallet.address, '0x71C7656EC7ab88b098defB751B7401B5f6d8976F');
+    console.log('  ✓ 10. POST /api/users/:handle/wallet verified');
+
+    console.log('\nALL 10 KUGO E2E CHECKS PASSED!');
   } finally {
     server.close();
   }

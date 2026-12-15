@@ -47,6 +47,11 @@ export interface KugoUser {
   nearbyActive: boolean;
   distanceMeters?: number;
   verified: boolean;
+  connectedWallet?: {
+    address: string;
+    provider: string;
+    connectedAt: string;
+  };
 }
 
 export interface FiberChannel {

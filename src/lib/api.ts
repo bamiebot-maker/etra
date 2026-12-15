@@ -25,7 +25,12 @@ async function apiJson<T>(url: string, init?: RequestInit): Promise<T> {
 }
 
 export const kugoApi = {
-  getCorridors: () => apiJson<{ currencies: CurrencyMeta[] }>('/api/corridors'),
+  getCorridors: () =>
+    apiJson<{
+      currencies: CurrencyMeta[];
+      fxSource?: 'live_market_api' | 'cached_fallback';
+      fxUpdatedAt?: string;
+    }>('/api/corridors'),
   getMe: (handle: string) =>
     apiJson<{
       user: KugoUser;
@@ -66,6 +71,11 @@ export const kugoApi = {
     apiJson<{ invoice: KugoInvoice }>('/api/invoices', {
       method: 'POST',
       body: JSON.stringify(body),
+    }),
+  bindWallet: (handle: string, address: string, provider: string) =>
+    apiJson<{ user: KugoUser }>(`/api/users/${encodeURIComponent(handle)}/wallet`, {
+      method: 'POST',
+      body: JSON.stringify({ address, provider }),
     }),
   getInvoice: (invoiceAddress: string) =>
     apiJson<{ invoice: KugoInvoice }>(`/api/invoices/${encodeURIComponent(invoiceAddress)}`),

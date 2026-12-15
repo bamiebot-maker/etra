@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { z } from 'zod';
-import { CURRENCIES, calculateCorridorQuote, type CurrencyCode } from './corridors.js';
+import { CURRENCIES, calculateCorridorQuote, refreshLiveFxRates, type CurrencyCode } from './corridors.js';
 import { fiberClient } from './fiberClient.js';
 import { kugoStore, type KugoInvoice, type KugoPayment } from './store.js';
 
@@ -70,13 +70,17 @@ export function createKugoApp() {
     });
   });
 
-  app.get('/api/corridors', (_req, res) => {
+  app.get('/api/corridors', async (_req, res) => {
+    const fx = await refreshLiveFxRates();
     res.json({
       currencies: Object.values(CURRENCIES),
+      fxSource: fx.source,
+      fxUpdatedAt: fx.updatedAt,
     });
   });
 
-  app.get('/api/quote', (req, res) => {
+  app.get('/api/quote', async (req, res) => {
+    await refreshLiveFxRates();
     const amount = Number(req.query.amount ?? 25);
     const from = String(req.query.from ?? 'NGN').toUpperCase() as CurrencyCode;
     const to = String(req.query.to ?? 'IDR').toUpperCase() as CurrencyCode;
@@ -132,6 +136,27 @@ export function createKugoApp() {
       role: parsed.data.role,
     });
     res.status(201).json({ user });
+  });
+
+  app.post('/api/users/:handle/wallet', (req, res) => {
+    const user = kugoStore.getUser(req.params.handle);
+    if (!user) {
+      res.status(404).json({ error: 'Kugo @handle not found' });
+      return;
+    }
+    const address = String(req.body?.address || '').trim();
+    const provider = String(req.body?.provider || 'Wallet').trim();
+    if (!address || address.length < 10) {
+      res.status(400).json({ error: 'Valid wallet address is required' });
+      return;
+    }
+    user.connectedWallet = {
+      address,
+      provider,
+      connectedAt: new Date().toISOString(),
+    };
+    kugoStore.saveSnapshot();
+    res.json({ user });
   });
 
   app.get('/api/me/:handle', async (req, res) => {

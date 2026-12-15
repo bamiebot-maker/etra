@@ -86,6 +86,53 @@ export const CURRENCIES: Record<CurrencyCode, CurrencyMeta> = {
   },
 };
 
+let lastFxFetchMs = 0;
+let fxSource: 'live_market_api' | 'cached_fallback' = 'cached_fallback';
+let fxUpdatedAt = new Date().toISOString();
+const FX_TTL_MS = 15 * 60 * 1000;
+
+/**
+ * Refreshes mid-market fiat rates from open.er-api.com (no API key required)
+ * with a 15-minute cache and silent fallback so offline/unit tests never break.
+ */
+export async function refreshLiveFxRates(): Promise<{
+  source: 'live_market_api' | 'cached_fallback';
+  updatedAt: string;
+}> {
+  if (process.env.KUGO_EPHEMERAL === '1') {
+    return { source: fxSource, updatedAt: fxUpdatedAt };
+  }
+  if (Date.now() - lastFxFetchMs < FX_TTL_MS && fxSource === 'live_market_api') {
+    return { source: fxSource, updatedAt: fxUpdatedAt };
+  }
+
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 3000);
+    const res = await fetch('https://open.er-api.com/v6/latest/USD', {
+      signal: controller.signal,
+    });
+    clearTimeout(timer);
+    if (!res.ok) return { source: fxSource, updatedAt: fxUpdatedAt };
+    const data = (await res.json()) as { result?: string; rates?: Record<string, number> };
+    if (data.result === 'success' && data.rates) {
+      const fiatKeys: CurrencyCode[] = ['NGN', 'IDR', 'KES', 'GBP', 'EUR', 'PHP'];
+      for (const code of fiatKeys) {
+        const rate = data.rates[code];
+        if (typeof rate === 'number' && Number.isFinite(rate) && rate > 0) {
+          CURRENCIES[code].ratePerUsd = Number(rate.toFixed(CURRENCIES[code].decimals === 0 ? 1 : 4));
+        }
+      }
+      lastFxFetchMs = Date.now();
+      fxSource = 'live_market_api';
+      fxUpdatedAt = new Date().toISOString();
+    }
+  } catch {
+    // Keep last known / fallback rates cleanly
+  }
+  return { source: fxSource, updatedAt: fxUpdatedAt };
+}
+
 export interface CorridorQuote {
   fromCurrency: CurrencyCode;
   toCurrency: CurrencyCode;
@@ -117,18 +164,15 @@ export function calculateCorridorQuote(
   const cleanAmount = Math.max(0.01, Number.isFinite(sendAmount) ? sendAmount : 1);
 
   const usdAmount = cleanAmount / from.ratePerUsd;
-  // Fiber Network off-chain routing fee: 0.05% capped tiny (min $0.0008, max $0.05)
   const kugoFeeUsd = Math.min(0.05, Math.max(0.0008, Number((usdAmount * 0.0005).toFixed(4))));
   const kugoFeeLocal = Number((kugoFeeUsd * from.ratePerUsd).toFixed(from.decimals));
 
-  // Traditional Western Union / Bank Wire average cross-border cost: 6.8% + $1.90 flat
   const isCrossBorder = fromCurrency !== toCurrency;
   const legacyFeeUsd = Number(
     (isCrossBorder ? usdAmount * 0.068 + 1.9 : Math.max(0.35, usdAmount * 0.015)).toFixed(2)
   );
   const legacyFeeLocal = Number((legacyFeeUsd * from.ratePerUsd).toFixed(from.decimals));
 
-  // Wise / fintech app average: 1.9% + $0.75
   const wiseFeeUsd = Number(
     (isCrossBorder ? usdAmount * 0.019 + 0.75 : Math.max(0.15, usdAmount * 0.008)).toFixed(2)
   );
@@ -140,7 +184,6 @@ export function calculateCorridorQuote(
   const savingsVsLegacyUsd = Math.max(0, Number((legacyFeeUsd - kugoFeeUsd).toFixed(2)));
   const savingsVsLegacyLocal = Number((savingsVsLegacyUsd * from.ratePerUsd).toFixed(from.decimals));
 
-  // Convert USD to CKB shannons (1 CKB = 10^8 shannons) or RUSD base units (10^6)
   const shannonsOrBaseUnits =
     fiberAsset === 'CKB'
       ? BigInt(Math.max(100000, Math.round(usdAmount * CURRENCIES.CKB.ratePerUsd * 1e8))).toString()
