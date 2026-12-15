@@ -55,6 +55,35 @@ import { EtraLogo } from './components/EtraLogo';
 
 type TabId = 'overview' | 'transactions' | 'send' | 'receive' | 'nearby' | 'channels' | 'profile';
 
+const TAB_TO_PATH: Record<TabId, string> = {
+  overview: '/app',
+  transactions: '/app/transactions',
+  send: '/app/send',
+  receive: '/app/receive',
+  nearby: '/app/nearby',
+  channels: '/app/channels',
+  profile: '/app/profile',
+};
+
+function parseRouteFromLocation(): { view: 'landing' | 'app'; tab: TabId } {
+  const pathname = window.location.pathname.replace(/\/+$/, '') || '/';
+  const params = new URLSearchParams(window.location.search);
+
+  if (params.get('pay')) return { view: 'app', tab: 'send' };
+  if (params.get('app') === '1') return { view: 'app', tab: 'overview' };
+
+  if (pathname === '/' || pathname === '') return { view: 'landing', tab: 'overview' };
+  if (pathname === '/app' || pathname === '/app/overview') return { view: 'app', tab: 'overview' };
+  if (pathname === '/app/transactions') return { view: 'app', tab: 'transactions' };
+  if (pathname === '/app/send') return { view: 'app', tab: 'send' };
+  if (pathname === '/app/receive') return { view: 'app', tab: 'receive' };
+  if (pathname === '/app/nearby') return { view: 'app', tab: 'nearby' };
+  if (pathname === '/app/channels') return { view: 'app', tab: 'channels' };
+  if (pathname === '/app/profile') return { view: 'app', tab: 'profile' };
+
+  return pathname.startsWith('/app') ? { view: 'app', tab: 'overview' } : { view: 'landing', tab: 'overview' };
+}
+
 const DEFAULT_SEND_BY_CURRENCY: Record<CurrencyCode, string> = {
   NGN: '25000',
   IDR: '250000',
@@ -78,11 +107,55 @@ const DEFAULT_POS_BY_CURRENCY: Record<CurrencyCode, string> = {
 };
 
 export default function App() {
-  const [view, setView] = useState<'landing' | 'app'>(() => {
-    const params = new URLSearchParams(window.location.search);
-    return params.get('pay') || params.get('app') === '1' ? 'app' : 'landing';
-  });
-  const [tab, setTab] = useState<TabId>('overview');
+  const initialRoute = parseRouteFromLocation();
+  const [view, setViewState] = useState<'landing' | 'app'>(initialRoute.view);
+  const [tab, setTabState] = useState<TabId>(initialRoute.tab);
+
+  const navigate = useCallback(
+    (nextView: 'landing' | 'app', nextTab: TabId = 'overview', query?: Record<string, string | undefined>) => {
+      setViewState(nextView);
+      setTabState(nextTab);
+      const basePath = nextView === 'landing' ? '/' : TAB_TO_PATH[nextTab];
+      const qs = new URLSearchParams();
+      if (query) {
+        for (const [k, v] of Object.entries(query)) {
+          if (v) qs.set(k, v);
+        }
+      }
+      const nextUrl = qs.toString() ? `${basePath}?${qs.toString()}` : basePath;
+      if (window.location.pathname + window.location.search + window.location.hash !== nextUrl) {
+        window.history.pushState({ view: nextView, tab: nextTab }, '', nextUrl);
+      }
+      if (nextView === 'landing') {
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+      }
+    },
+    []
+  );
+
+  const setView = useCallback(
+    (nextView: 'landing' | 'app') => {
+      navigate(nextView, nextView === 'landing' ? 'overview' : tab);
+    },
+    [navigate, tab]
+  );
+
+  const setTab = useCallback(
+    (nextTab: TabId, query?: Record<string, string | undefined>) => {
+      navigate('app', nextTab, query);
+    },
+    [navigate]
+  );
+
+  useEffect(() => {
+    const onPopState = () => {
+      const parsed = parseRouteFromLocation();
+      setViewState(parsed.view);
+      setTabState(parsed.tab);
+    };
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, []);
 
   // Public network & directory state (no fake personal data!)
   const [currenciesList, setCurrenciesList] = useState<CurrencyMeta[]>([]);
@@ -223,11 +296,11 @@ export default function App() {
     });
   }, [showToast]);
 
-  // Shareable Pay Link handling (?pay=@budi&amount=50000&currency=NGN)
+  // Shareable Pay Link handling (/app/send?to=@budi&amount=... OR /?pay=@budi&amount=...)
   useEffect(() => {
     if (!directory.length) return;
     const params = new URLSearchParams(window.location.search);
-    const payTarget = params.get('pay')?.replace(/^@+/, '').toLowerCase();
+    const payTarget = (params.get('pay') || params.get('to'))?.replace(/^@+/, '').toLowerCase();
     if (!payTarget) return;
     const match = directory.find((u) => u.handle === payTarget);
     if (match) {
@@ -239,9 +312,12 @@ export default function App() {
       if (curr && currenciesMap[curr]) setSendCurrency(curr);
       if (memo) setSendMemo(memo);
       setSendMethod('handle');
-      setView('app');
-      setTab('send');
-      window.history.replaceState({}, '', '/?app=1');
+      setViewState('app');
+      setTabState('send');
+      const cleanQs = new URLSearchParams({ to: `@${match.handle}` });
+      if (amt && Number(amt) > 0) cleanQs.set('amount', amt);
+      if (curr && currenciesMap[curr]) cleanQs.set('currency', curr);
+      window.history.replaceState({ view: 'app', tab: 'send' }, '', `/app/send?${cleanQs.toString()}`);
     }
   }, [directory, currenciesMap]);
 
@@ -374,11 +450,10 @@ export default function App() {
       if (targetMemo) setSendMemo(targetMemo);
       setPendingInvoiceAddr(parsed.invoiceAddress);
       setSendMethod('qr');
-      setView('app');
-      setTab('send');
+      navigate('app', 'send', targetHandle ? { to: `@${targetHandle}` } : undefined);
       showToast(`QR loaded for @${targetHandle || 'Fiber Invoice'}`);
     },
-    [directory, showToast]
+    [directory, navigate, showToast]
   );
 
   const handleSelectNearbyPeer = useCallback(
@@ -387,10 +462,10 @@ export default function App() {
       setSendMethod('nearby');
       setPendingInvoiceAddr(undefined);
       setSendMemo(`Nearby Tap to @${peer.handle}`);
-      setTab('send');
+      setTab('send', { to: `@${peer.handle}`, via: 'nearby' });
       showToast(`Selected nearby user @${peer.handle}`);
     },
-    [showToast]
+    [setTab, showToast]
   );
 
   const handleSendPayment = async (e: React.FormEvent) => {
@@ -417,6 +492,7 @@ export default function App() {
       setPendingInvoiceAddr(undefined);
       setSendMemo('');
       setActiveProof(res.payment);
+      window.history.pushState({ view: 'app', tab }, '', `${TAB_TO_PATH[tab]}?tx=${encodeURIComponent(res.payment.id)}`);
       await refreshUserAccount();
       showToast(`Sent & verified in ${res.payment.latencyMs}ms on Fiber!`);
     } catch (err) {
@@ -440,6 +516,11 @@ export default function App() {
         memo: posMemo,
       });
       setGeneratedInvoice(res.invoice);
+      window.history.replaceState(
+        { view: 'app', tab: 'receive' },
+        '',
+        `/app/receive?invoice=${encodeURIComponent(res.invoice.id)}`
+      );
       showToast('Live Fiber QR Invoice created!');
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Could not create invoice');
@@ -482,7 +563,7 @@ export default function App() {
   };
 
   const shareablePayLink = me
-    ? `${window.location.origin}/?pay=@${me.handle}&currency=${me.homeCurrency}`
+    ? `${window.location.origin}/app/send?to=@${me.handle}&currency=${me.homeCurrency}`
     : '';
 
   const copyPayLink = async () => {
@@ -535,8 +616,16 @@ export default function App() {
               const target = directory.find((u) => u.homeCurrency === prefill.toCurrency);
               if (target) setSelectedRecipient(target);
             }
-            setView('app');
-            setTab(prefill?.amount ? 'send' : 'overview');
+            navigate(
+              'app',
+              prefill?.amount ? 'send' : 'overview',
+              prefill?.amount
+                ? {
+                    amount: prefill.amount,
+                    currency: prefill.fromCurrency,
+                  }
+                : undefined
+            );
           }}
         />
         <WalletConnectModal
@@ -1747,7 +1836,12 @@ export default function App() {
       <ProofDrawer
         payment={activeProof}
         currencies={currenciesMap}
-        onClose={() => setActiveProof(null)}
+        onClose={() => {
+          setActiveProof(null);
+          if (window.location.search.includes('tx=')) {
+            window.history.replaceState({ view: 'app', tab }, '', TAB_TO_PATH[tab]);
+          }
+        }}
       />
       <WalletConnectModal
         open={walletModalOpen}
