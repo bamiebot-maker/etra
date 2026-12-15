@@ -51,6 +51,7 @@ import { QrScannerModal } from './components/QrScannerModal';
 import { NearbyRadar } from './components/NearbyRadar';
 import { ProofDrawer } from './components/ProofDrawer';
 import { WalletConnectModal } from './components/WalletConnectModal';
+import { EtraLogo } from './components/EtraLogo';
 
 type TabId = 'overview' | 'transactions' | 'send' | 'receive' | 'nearby' | 'channels' | 'profile';
 
@@ -115,7 +116,7 @@ export default function App() {
 
   // Receive / POS invoice state
   const [posAmount, setPosAmount] = useState('10000');
-  const [posMemo, setPosMemo] = useState('Order payment · Kugo POS');
+  const [posMemo, setPosMemo] = useState('Order payment · etra POS');
   const [posAsset, setPosAsset] = useState<'RUSD' | 'CKB'>('RUSD');
   const [generatedInvoice, setGeneratedInvoice] = useState<KugoInvoice | null>(null);
   const [mintingInvoice, setMintingInvoice] = useState(false);
@@ -576,15 +577,9 @@ export default function App() {
           <button
             type="button"
             onClick={() => setView('landing')}
-            className="flex items-center gap-2.5 px-6 text-left group"
+            className="flex items-center px-6 text-left hover:opacity-90 transition"
           >
-            <div className="flex h-9 w-9 items-center justify-center rounded-xl amber-pill-gradient text-slate-950 font-black text-lg shadow-sm group-hover:scale-105 transition">
-              K
-            </div>
-            <div>
-              <div className="text-lg font-black tracking-tight text-slate-900 leading-none">kugo</div>
-              <div className="mt-0.5 text-[10px] font-bold text-amber-600">Nervos Fiber Rail</div>
-            </div>
+            <EtraLogo size="md" showTagline />
           </button>
 
           <nav className="mt-7 space-y-1">
@@ -640,11 +635,10 @@ export default function App() {
             <button
               type="button"
               onClick={() => setView('landing')}
-              className="flex lg:hidden h-8 w-8 shrink-0 items-center justify-center rounded-xl amber-pill-gradient text-slate-950 font-black text-base"
+              className="flex lg:hidden items-center"
             >
-              K
+              <EtraLogo size="sm" />
             </button>
-            <span className="text-sm font-black text-slate-900 lg:hidden">kugo</span>
             <span className="hidden lg:inline-flex items-center gap-1.5 rounded-full border border-emerald-200 bg-emerald-50 px-3 py-1 text-[11px] font-bold text-emerald-700">
               <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
               {fxSource === 'live_market_api' ? 'Live Market FX Active' : 'Nervos Fiber Testnet'}
@@ -701,7 +695,7 @@ export default function App() {
                   <div>
                     <h1 className="text-2xl font-black text-slate-900">Connect Your Wallet to Start</h1>
                     <p className="mt-2 text-xs sm:text-sm text-slate-500 leading-relaxed">
-                      Kugo is a real self-custody payment platform. Connect MetaMask, JoyID Passkey, Rei CKB Wallet, or your CKB Testnet address to create your <strong className="text-slate-800">@handle</strong> and view your real balance.
+                      etra is a non-custodial payment platform on Nervos Fiber. Sign in with MetaMask or JoyID Passkey to create your <strong className="text-slate-800">@handle</strong> and view your real balance.
                     </p>
                   </div>
 
@@ -882,7 +876,7 @@ export default function App() {
                     <div className="grid gap-5 lg:grid-cols-12">
                       <div className="app-card rounded-3xl p-5 sm:p-6 lg:col-span-7">
                         <div className="flex items-center justify-between">
-                          <h3 className="text-sm font-extrabold text-slate-900">Live Kugo Exchange Rates</h3>
+                          <h3 className="text-sm font-extrabold text-slate-900">Live etra Exchange Rates</h3>
                           <span className="rounded-full bg-emerald-50 border border-emerald-200 px-2.5 py-0.5 text-[10px] font-bold text-emerald-700">
                             {fxSource === 'live_market_api' ? 'Live Market API' : 'Mid-Market'}
                           </span>
@@ -1339,7 +1333,7 @@ export default function App() {
                           </div>
                           <div className="grid grid-cols-3 gap-2 text-xs">
                             <div className="rounded-xl border border-amber-300 bg-white p-2.5">
-                              <div className="font-extrabold text-amber-600">Kugo Fiber</div>
+                              <div className="font-extrabold text-amber-600">etra Fiber</div>
                               <div className="mt-1 font-mono text-xs sm:text-sm font-black text-slate-900">
                                 ${quote.kugoFeeUsd.toFixed(4)}
                               </div>
@@ -1402,7 +1396,7 @@ export default function App() {
                         value={personalQrUri}
                         title={`@${me.handle}`}
                         subtitle={`${me.displayName} · ${me.flag} ${me.homeCurrency} Personal QR`}
-                        badge="Personal Kugo ID"
+                        badge="Personal etra ID"
                       />
                     </div>
 

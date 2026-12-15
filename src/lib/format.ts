@@ -51,16 +51,16 @@ export function encodeKugoQr(params: {
   if (params.memo) qs.set('memo', params.memo);
   if (params.invoiceAddress) qs.set('invoice', params.invoiceAddress);
   const query = qs.toString();
-  return `kugo://pay/@${params.handle}${query ? `?${query}` : ''}`;
+  return `etra://pay/@${params.handle}${query ? `?${query}` : ''}`;
 }
 
 export function parseKugoQr(raw: string): ParsedKugoQr | null {
   const trimmed = raw.trim();
   if (!trimmed) return null;
 
-  if (trimmed.toLowerCase().startsWith('kugo://pay/')) {
+  if (/^(etra|kugo):\/\/pay\//i.test(trimmed)) {
     try {
-      const url = new URL(trimmed.replace(/^kugo:\/\//i, 'https://kugo.local/'));
+      const url = new URL(trimmed.replace(/^(etra|kugo):\/\//i, 'https://etra.local/'));
       const handlePart = url.pathname.replace(/^\/pay\/@?/, '').replace(/[^a-zA-Z0-9_]/g, '').toLowerCase();
       const amountNum = url.searchParams.get('amount') ? Number(url.searchParams.get('amount')) : undefined;
       const currency = (url.searchParams.get('currency')?.toUpperCase() || undefined) as CurrencyCode | undefined;

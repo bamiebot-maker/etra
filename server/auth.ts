@@ -55,7 +55,7 @@ export function issueAuthChallenge(): AuthChallenge {
   const nonce = b64urlEncode(crypto.randomBytes(24));
   const issuedAt = new Date().toISOString();
   const exp = Date.now() + NONCE_TTL_MS;
-  const message = `Sign in to Kugo on Nervos Fiber\nNonce: ${nonce}\nIssued At: ${issuedAt}\nNetwork: Nervos CKB Fiber`;
+  const message = `Sign in to etra on Nervos Fiber\nNonce: ${nonce}\nIssued At: ${issuedAt}\nNetwork: Nervos CKB Fiber`;
 
   const payloadB64 = b64urlEncode(JSON.stringify({ nonce, message, exp }));
   const sig = signHmac(payloadB64);

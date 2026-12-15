@@ -49,7 +49,7 @@ export const NearbyRadar: React.FC<NearbyRadarProps> = ({ peers, onSelectPeer })
             </div>
             <h2 className="mt-2 text-xl font-extrabold text-slate-900">Pay People &amp; Shops Around You</h2>
             <p className="mt-1 text-xs text-slate-500">
-              Discover nearby Kugo users over Bluetooth or local proximity — no typing needed.
+              Discover nearby etra users over Bluetooth or local proximity — no typing needed.
             </p>
           </div>
           <button

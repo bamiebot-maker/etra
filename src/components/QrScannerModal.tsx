@@ -128,7 +128,7 @@ export const QrScannerModal: React.FC<QrScannerModalProps> = ({ open, onClose, o
               <QrCode className="h-5 w-5" />
             </div>
             <div>
-              <h3 className="text-base font-extrabold text-slate-900">Scan Kugo QR</h3>
+              <h3 className="text-base font-extrabold text-slate-900">Scan etra QR</h3>
               <p className="text-xs text-slate-500">Pay @handles or Fiber invoices in &lt;60ms</p>
             </div>
           </div>
@@ -209,7 +209,7 @@ export const QrScannerModal: React.FC<QrScannerModalProps> = ({ open, onClose, o
             type="text"
             value={manualInput}
             onChange={(e) => setManualInput(e.target.value)}
-            placeholder="Paste kugo://pay/@budi or fibt1..."
+            placeholder="Paste etra://pay/@budi or fibt1..."
             className="flex-1 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-900 placeholder:text-slate-400 focus:border-amber-400 focus:outline-none"
           />
           <button

@@ -1,11 +1,11 @@
 {
-  "name": "Kugo — Borderless Fiber Payments",
-  "short_name": "Kugo",
-  "description": "Instant sub-60ms borderless payments by @handle, QR code, or Nearby Tap on Nervos Fiber Network.",
+  "name": "etra — Borderless Fiber Payments",
+  "short_name": "etra",
+  "description": "Send and receive money across borders in under 60ms by @handle, QR code, or Nearby Tap on Nervos Fiber Network.",
   "start_url": "/",
   "display": "standalone",
-  "background_color": "#06080d",
-  "theme_color": "#06080d",
+  "background_color": "#ffffff",
+  "theme_color": "#141311",
   "orientation": "portrait-primary",
   "icons": [
     {
