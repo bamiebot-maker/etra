@@ -50,6 +50,8 @@ export interface KugoUser {
   connectedWallet?: {
     address: string;
     provider: string;
+    chainLabel?: string;
+    verifiedOnChain?: boolean;
     connectedAt: string;
   };
 }

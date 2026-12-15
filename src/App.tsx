@@ -29,7 +29,12 @@ import {
 } from 'lucide-react';
 import { kugoApi } from './lib/api';
 import { encodeKugoQr, formatMoney, shortHash, timeAgo, type ParsedKugoQr } from './lib/format';
-import { loadSavedWallet, saveWallet, type ConnectedWallet } from './lib/wallet';
+import {
+  getSessionToken,
+  setSessionToken,
+  subscribeWalletAccountChange,
+  type ConnectedWallet,
+} from './lib/wallet';
 import type {
   CorridorQuote,
   CurrencyCode,
@@ -85,8 +90,8 @@ export default function App() {
   const [directory, setDirectory] = useState<KugoUser[]>([]);
   const [nearbyPeers, setNearbyPeers] = useState<KugoUser[]>([]);
 
-  // Authenticated real wallet user state (null until user actually connects wallet!)
-  const [wallet, setWallet] = useState<ConnectedWallet | null>(() => loadSavedWallet());
+  // Authenticated real wallet user state (strictly verified via signed Bearer token!)
+  const [wallet, setWallet] = useState<ConnectedWallet | null>(null);
   const [me, setMe] = useState<KugoUser | null>(null);
   const [node, setNode] = useState<FiberNodeStatus | null>(null);
   const [channels, setChannels] = useState<FiberChannel[]>([]);
@@ -165,45 +170,57 @@ export default function App() {
     }
   }, []);
 
-  // Load authenticated user's real account state
-  const refreshUserAccount = useCallback(
-    async (handle: string) => {
-      try {
-        const meRes = await kugoApi.getMe(handle);
-        setMe(meRes.user);
-        setNode(meRes.node);
-        setChannels(meRes.channels);
-        setPayments(meRes.payments);
-        if (typeof meRes.node?.ckbTipBlock === 'number') {
-          setCkbTipBlock(meRes.node.ckbTipBlock);
-        }
-        setSendCurrency(meRes.user.homeCurrency);
-        setSendAmount(DEFAULT_SEND_BY_CURRENCY[meRes.user.homeCurrency] || '20');
-        setPosAmount(DEFAULT_POS_BY_CURRENCY[meRes.user.homeCurrency] || '10');
-        await loadPublicData(meRes.user.handle);
-      } catch {
-        // If serverless cold-start cleared volatile handle, keep wallet connected so user can re-claim
-        setMe(null);
+  // Load authenticated user's real account state via verified Bearer token
+  const refreshUserAccount = useCallback(async () => {
+    try {
+      const meRes = await kugoApi.getMe();
+      setMe(meRes.user);
+      setNode(meRes.node);
+      setChannels(meRes.channels);
+      setPayments(meRes.payments);
+      if (meRes.user.connectedWallet) {
+        setWallet({
+          address: meRes.user.connectedWallet.address,
+          provider: meRes.user.connectedWallet.provider,
+          chainLabel: meRes.user.connectedWallet.chainLabel || 'Verified Wallet',
+        });
       }
-    },
-    [loadPublicData]
-  );
+      if (typeof meRes.node?.ckbTipBlock === 'number') {
+        setCkbTipBlock(meRes.node.ckbTipBlock);
+      }
+      setSendCurrency(meRes.user.homeCurrency);
+      setSendAmount(DEFAULT_SEND_BY_CURRENCY[meRes.user.homeCurrency] || '20');
+      setPosAmount(DEFAULT_POS_BY_CURRENCY[meRes.user.homeCurrency] || '10');
+      await loadPublicData(meRes.user.handle);
+    } catch {
+      // Invalid / expired / tampered Bearer token -> clear session immediately!
+      setSessionToken(null);
+      setWallet(null);
+      setMe(null);
+    }
+  }, [loadPublicData]);
 
-  // Initial load: load public FX/directory, and ONLY restore user if a real saved wallet exists
+  // Initial load: ONLY restore session if server verifies our signed Bearer token!
   useEffect(() => {
     loadPublicData();
-    const saved = loadSavedWallet();
-    if (saved?.address) {
-      kugoApi
-        .lookupWallet(saved.address)
-        .then((res) => {
-          if (res.exists && res.user) {
-            refreshUserAccount(res.user.handle);
-          }
-        })
-        .catch(() => {});
+    if (getSessionToken()) {
+      refreshUserAccount();
     }
   }, [loadPublicData, refreshUserAccount]);
+
+  // Listen to MetaMask accountsChanged -> immediately clear stale session
+  useEffect(() => {
+    return subscribeWalletAccountChange(() => {
+      if (getSessionToken()) {
+        kugoApi.logout().catch(() => {});
+        setSessionToken(null);
+        setWallet(null);
+        setMe(null);
+        setPayments([]);
+        showToast('Wallet account changed — please sign in with your new wallet.');
+      }
+    });
+  }, [showToast]);
 
   // Shareable Pay Link handling (?pay=@budi&amount=50000&currency=NGN)
   useEffect(() => {
@@ -249,7 +266,7 @@ export default function App() {
   const handleAuthenticated = useCallback(
     async (connected: ConnectedWallet, user: KugoUser) => {
       setWallet(connected);
-      await refreshUserAccount(user.handle);
+      await refreshUserAccount();
       setView('app');
       showToast(`Signed in as @${user.handle} (${shortHash(connected.address, 6, 4)})`);
     },
@@ -257,24 +274,25 @@ export default function App() {
   );
 
   const handleWalletDisconnect = useCallback(() => {
-    saveWallet(null);
+    kugoApi.logout().catch(() => {});
+    setSessionToken(null);
     setWallet(null);
     setMe(null);
     setPayments([]);
     setGeneratedInvoice(null);
-    showToast('Signed out & wallet disconnected');
+    showToast('Signed out & session revoked');
   }, [showToast]);
 
   const handleSyncOnChain = async () => {
     if (!me) return;
     setSyncingChain(true);
     try {
-      const res = await kugoApi.syncOnChainBalance(me.handle);
+      const res = await kugoApi.syncOnChainBalance();
       setMe(res.user);
       showToast(
         res.onChain.verifiedOnChain
           ? `On-chain balance synced: ${res.onChain.ckbBalance.toLocaleString()} CKB`
-          : 'Connect a ckt1... Testnet address to read live CKB on-chain balance.'
+          : 'Sign in with a JoyID CKB Passkey to sync live on-chain CKB balance.'
       );
     } catch {
       showToast('Could not reach Nervos Testnet Explorer right now.');
@@ -287,7 +305,7 @@ export default function App() {
     if (!me) return;
     setClaimingFaucet(true);
     try {
-      const res = await kugoApi.requestTestnetFaucet(me.handle, 100);
+      const res = await kugoApi.requestTestnetFaucet(100);
       setMe(res.user);
       showToast(`Deposited +$${res.creditedUsd} Testnet RUSD & +${res.creditedCkb} CKB`);
     } catch {
@@ -386,7 +404,6 @@ export default function App() {
     setSendError(null);
     try {
       const res = await kugoApi.sendPayment({
-        fromHandle: me.handle,
         toHandle: selectedRecipient.handle,
         amountLocal: numeric,
         fromCurrency: sendCurrency,
@@ -399,7 +416,7 @@ export default function App() {
       setPendingInvoiceAddr(undefined);
       setSendMemo('');
       setActiveProof(res.payment);
-      await refreshUserAccount(me.handle);
+      await refreshUserAccount();
       showToast(`Sent & verified in ${res.payment.latencyMs}ms on Fiber!`);
     } catch (err) {
       setSendError(err instanceof Error ? err.message : 'Payment failed');
@@ -416,7 +433,6 @@ export default function App() {
     setMintingInvoice(true);
     try {
       const res = await kugoApi.createInvoice({
-        recipientHandle: me.handle,
         amountLocal: num,
         currency: me.homeCurrency,
         asset: posAsset,
@@ -444,7 +460,7 @@ export default function App() {
         asset: newChannelAsset,
         fundingUsd: funding,
       });
-      await refreshUserAccount(me.handle);
+      await refreshUserAccount();
       showToast(`Opened $${funding} ${newChannelAsset} Fiber channel`);
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Failed to open channel');
@@ -457,7 +473,7 @@ export default function App() {
     if (!me) return;
     try {
       await kugoApi.closeChannel(channelId);
-      await refreshUserAccount(me.handle);
+      await refreshUserAccount();
       showToast('Channel closed cleanly');
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Could not close channel');
@@ -1073,7 +1089,7 @@ export default function App() {
                       <h1 className="text-2xl font-black text-slate-900">Transactions</h1>
                       <button
                         type="button"
-                        onClick={() => refreshUserAccount(me.handle)}
+                        onClick={() => refreshUserAccount()}
                         className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-bold text-slate-700 hover:bg-slate-50"
                       >
                         <RefreshCw className="h-3.5 w-3.5" /> Refresh

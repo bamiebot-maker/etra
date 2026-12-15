@@ -1,3 +1,4 @@
+import { getSessionToken } from './wallet';
 import type {
   CorridorQuote,
   CurrencyCode,
@@ -10,10 +11,12 @@ import type {
 } from './types';
 
 async function apiJson<T>(url: string, init?: RequestInit): Promise<T> {
+  const token = getSessionToken();
   const res = await fetch(url, {
     ...init,
     headers: {
       'Content-Type': 'application/json',
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
       ...(init?.headers || {}),
     },
   });
@@ -31,44 +34,66 @@ export const kugoApi = {
       fxSource?: 'live_market_api' | 'cached_fallback';
       fxUpdatedAt?: string;
     }>('/api/corridors'),
-  lookupWallet: (address: string) =>
-    apiJson<{ exists: boolean; user: KugoUser | null }>(
-      `/api/auth/wallet/${encodeURIComponent(address)}`
-    ),
-  createWalletSession: (body: {
-    walletAddress: string;
-    walletProvider: string;
-    chainLabel?: string;
-    handle?: string;
-    displayName?: string;
-    homeCurrency?: CurrencyCode;
-    city?: string;
-    role?: 'personal' | 'merchant';
+  requestNonce: () =>
+    apiJson<{
+      nonce: string;
+      nonceToken: string;
+      message: string;
+      expiresAt: string;
+    }>('/api/auth/nonce', { method: 'POST' }),
+  verifyWalletProof: (body: {
+    authType: 'evm_signature' | 'webauthn_passkey';
+    nonceToken: string;
+    address?: string;
+    signature?: string;
+    credentialIdB64?: string;
+    clientDataJsonB64?: string;
+    authenticatorDataB64?: string;
   }) =>
-    apiJson<{ user: KugoUser; isNew: boolean }>('/api/auth/wallet-session', {
+    apiJson<{
+      needsProfile: boolean;
+      token?: string;
+      onboardingTicket?: string;
+      user?: KugoUser;
+      wallet: { address: string; provider: string; chainLabel: string };
+    }>('/api/auth/verify', {
       method: 'POST',
       body: JSON.stringify(body),
     }),
-  syncOnChainBalance: (handle: string) =>
-    apiJson<{ user: KugoUser; onChain: { ckbBalance: number; verifiedOnChain: boolean } }>(
-      `/api/users/${encodeURIComponent(handle)}/sync-chain`,
-      { method: 'POST' }
-    ),
-  requestTestnetFaucet: (handle: string, amountUsd = 100) =>
-    apiJson<{ user: KugoUser; creditedUsd: number; creditedCkb: number }>(
-      `/api/users/${encodeURIComponent(handle)}/faucet`,
-      {
-        method: 'POST',
-        body: JSON.stringify({ amountUsd }),
-      }
-    ),
-  getMe: (handle: string) =>
+  completeProfile: (body: {
+    onboardingTicket: string;
+    handle: string;
+    displayName: string;
+    homeCurrency: CurrencyCode;
+    city?: string;
+    role?: 'personal' | 'merchant';
+  }) =>
+    apiJson<{
+      token: string;
+      user: KugoUser;
+      wallet: { address: string; provider: string; chainLabel: string };
+    }>('/api/auth/complete-profile', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  logout: () => apiJson<{ ok: boolean }>('/api/auth/logout', { method: 'POST' }),
+  getMe: () =>
     apiJson<{
       user: KugoUser;
       node: FiberNodeStatus;
       channels: FiberChannel[];
       payments: KugoPayment[];
-    }>(`/api/me/${encodeURIComponent(handle)}`),
+    }>('/api/me'),
+  syncOnChainBalance: () =>
+    apiJson<{ user: KugoUser; onChain: { ckbBalance: number; verifiedOnChain: boolean } }>(
+      '/api/users/me/sync-chain',
+      { method: 'POST' }
+    ),
+  requestTestnetFaucet: (amountUsd = 100) =>
+    apiJson<{ user: KugoUser; creditedUsd: number; creditedCkb: number }>('/api/users/me/faucet', {
+      method: 'POST',
+      body: JSON.stringify({ amountUsd }),
+    }),
   getDirectory: (q = '', exclude = '') =>
     apiJson<{ users: KugoUser[] }>(
       `/api/directory?q=${encodeURIComponent(q)}&exclude=${encodeURIComponent(exclude)}`
@@ -82,7 +107,6 @@ export const kugoApi = {
       `/api/quote?amount=${encodeURIComponent(amount)}&from=${from}&to=${to}&asset=${asset}`
     ),
   createInvoice: (body: {
-    recipientHandle: string;
     amountLocal: number;
     currency: CurrencyCode;
     asset: 'RUSD' | 'CKB';
@@ -95,7 +119,6 @@ export const kugoApi = {
   getInvoice: (invoiceAddress: string) =>
     apiJson<{ invoice: KugoInvoice }>(`/api/invoices/${encodeURIComponent(invoiceAddress)}`),
   sendPayment: (body: {
-    fromHandle: string;
     toHandle: string;
     amountLocal: number;
     fromCurrency: CurrencyCode;

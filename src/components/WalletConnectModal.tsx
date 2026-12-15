@@ -1,13 +1,11 @@
 import React, { useState } from 'react';
-import { CheckCircle2, Fingerprint, KeyRound, LogOut, ShieldCheck, Wallet, X } from 'lucide-react';
+import { CheckCircle2, Fingerprint, LogOut, ShieldCheck, Wallet, X } from 'lucide-react';
 import {
-  connectCkbExtensionWallet,
-  connectDirectCkbAddress,
-  connectEvmWallet,
-  connectJoyIdPasskey,
-  hasInjectedCkbWallet,
+  attestPasskeyChallenge,
   hasInjectedEvmWallet,
   hasWebAuthnPasskey,
+  setSessionToken,
+  signEvmChallenge,
   type ConnectedWallet,
 } from '../lib/wallet';
 import { kugoApi } from '../lib/api';
@@ -32,8 +30,8 @@ export const WalletConnectModal: React.FC<WalletConnectModalProps> = ({
   onDisconnect,
 }) => {
   const [step, setStep] = useState<'connect' | 'profile'>('connect');
-  const [pendingWallet, setPendingWallet] = useState<ConnectedWallet | null>(null);
-  const [ckbInput, setCkbInput] = useState('');
+  const [onboardingTicket, setOnboardingTicket] = useState<string | null>(null);
+  const [verifiedWallet, setVerifiedWallet] = useState<ConnectedWallet | null>(null);
   const [handle, setHandle] = useState('');
   const [displayName, setDisplayName] = useState('');
   const [homeCurrency, setHomeCurrency] = useState<CurrencyCode>('NGN');
@@ -45,37 +43,51 @@ export const WalletConnectModal: React.FC<WalletConnectModalProps> = ({
   if (!open) return null;
 
   const evmReady = hasInjectedEvmWallet();
-  const ckbReady = hasInjectedCkbWallet();
   const passkeyReady = hasWebAuthnPasskey();
 
-  const finishWalletStep = async (connected: ConnectedWallet) => {
-    const lookup = await kugoApi.lookupWallet(connected.address);
-    if (lookup.exists && lookup.user) {
-      onAuthenticated(connected, lookup.user);
-      setStep('connect');
-      setPendingWallet(null);
-      onClose();
-      return;
-    }
-    setPendingWallet(connected);
-    setStep('profile');
-  };
-
-  const runConnect = async (kind: 'evm' | 'ckb' | 'passkey' | 'direct') => {
+  const runVerifiedAuth = async (kind: 'evm' | 'passkey') => {
     setBusy(kind);
     setError(null);
     try {
-      const connected =
-        kind === 'evm'
-          ? await connectEvmWallet('kugo_user')
-          : kind === 'ckb'
-            ? await connectCkbExtensionWallet()
-            : kind === 'passkey'
-              ? await connectJoyIdPasskey('kugo_user')
-              : connectDirectCkbAddress(ckbInput);
-      await finishWalletStep(connected);
+      // 1. Fetch single-use cryptographic challenge from server
+      const challenge = await kugoApi.requestNonce();
+
+      // 2. Prove wallet ownership cryptographically (no bypass!)
+      let verifyRes;
+      if (kind === 'evm') {
+        const { address, signature } = await signEvmChallenge(challenge.message);
+        verifyRes = await kugoApi.verifyWalletProof({
+          authType: 'evm_signature',
+          nonceToken: challenge.nonceToken,
+          address,
+          signature,
+        });
+      } else {
+        const attestation = await attestPasskeyChallenge(challenge.nonce);
+        verifyRes = await kugoApi.verifyWalletProof({
+          authType: 'webauthn_passkey',
+          nonceToken: challenge.nonceToken,
+          ...attestation,
+        });
+      }
+
+      // 3. Returning user -> signed Bearer session immediately
+      if (!verifyRes.needsProfile && verifyRes.token && verifyRes.user) {
+        setSessionToken(verifyRes.token);
+        onAuthenticated(verifyRes.wallet, verifyRes.user);
+        setStep('connect');
+        onClose();
+        return;
+      }
+
+      // 4. New verified wallet -> claim @handle using server-signed onboarding ticket
+      if (verifyRes.onboardingTicket) {
+        setOnboardingTicket(verifyRes.onboardingTicket);
+        setVerifiedWallet(verifyRes.wallet);
+        setStep('profile');
+      }
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Wallet connection failed');
+      setError(err instanceof Error ? err.message : 'Wallet verification failed');
     } finally {
       setBusy(null);
     }
@@ -83,23 +95,23 @@ export const WalletConnectModal: React.FC<WalletConnectModalProps> = ({
 
   const submitProfile = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!pendingWallet) return;
+    if (!onboardingTicket) return;
     setBusy('profile');
     setError(null);
     try {
-      const res = await kugoApi.createWalletSession({
-        walletAddress: pendingWallet.address,
-        walletProvider: pendingWallet.provider,
-        chainLabel: pendingWallet.chainLabel,
+      const res = await kugoApi.completeProfile({
+        onboardingTicket,
         handle,
         displayName,
         homeCurrency,
         city,
         role,
       });
-      onAuthenticated(pendingWallet, res.user);
+      setSessionToken(res.token);
+      onAuthenticated(res.wallet, res.user);
       setStep('connect');
-      setPendingWallet(null);
+      setOnboardingTicket(null);
+      setVerifiedWallet(null);
       setHandle('');
       setDisplayName('');
       onClose();
@@ -120,12 +132,12 @@ export const WalletConnectModal: React.FC<WalletConnectModalProps> = ({
             </div>
             <div>
               <h3 className="text-base font-extrabold text-slate-900">
-                {step === 'profile' ? 'Claim Your Kugo @handle' : 'Connect Real Wallet'}
+                {step === 'profile' ? 'Claim Your Kugo @handle' : 'Sign In With Wallet'}
               </h3>
               <p className="text-xs text-slate-500">
                 {step === 'profile'
-                  ? 'Link your personal @handle to this wallet'
-                  : 'Sign in with your own wallet — zero fake balances'}
+                  ? 'Signature verified — pick your @handle & currency'
+                  : 'Cryptographic signature required · Zero bypasses'}
               </p>
             </div>
           </div>
@@ -142,12 +154,11 @@ export const WalletConnectModal: React.FC<WalletConnectModalProps> = ({
           </button>
         </div>
 
-        {/* Already Connected View */}
         {wallet && step === 'connect' ? (
           <div className="mt-5 rounded-2xl border border-emerald-200 bg-emerald-50/70 p-4 space-y-3">
             <div className="flex items-center justify-between">
               <span className="inline-flex items-center gap-1.5 text-xs font-bold text-emerald-700">
-                <CheckCircle2 className="h-4 w-4" /> Wallet Connected Live
+                <CheckCircle2 className="h-4 w-4" /> Cryptographically Verified
               </span>
               <span className="rounded-full bg-white px-2.5 py-0.5 text-[10px] font-bold text-slate-600 border border-emerald-200">
                 {wallet.chainLabel}
@@ -168,14 +179,14 @@ export const WalletConnectModal: React.FC<WalletConnectModalProps> = ({
               className="flex w-full items-center justify-center gap-2 rounded-xl border border-rose-200 bg-white py-2.5 text-xs font-bold text-rose-600 hover:bg-rose-50 transition"
             >
               <LogOut className="h-3.5 w-3.5" />
-              Disconnect &amp; Sign Out
+              Sign Out &amp; Revoke Session
             </button>
           </div>
-        ) : step === 'profile' && pendingWallet ? (
+        ) : step === 'profile' && verifiedWallet ? (
           <form onSubmit={submitProfile} className="mt-5 space-y-3.5">
             <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-2.5 text-xs text-emerald-800">
-              <span className="font-bold">Wallet Verified:</span>{' '}
-              <span className="font-mono">{shortHash(pendingWallet.address, 10, 6)}</span>
+              <span className="font-bold">Signature Verified:</span>{' '}
+              <span className="font-mono">{shortHash(verifiedWallet.address, 10, 6)}</span>
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -254,16 +265,16 @@ export const WalletConnectModal: React.FC<WalletConnectModalProps> = ({
               disabled={busy !== null}
               className="w-full rounded-xl amber-pill-gradient py-3 text-xs font-extrabold text-slate-950 hover:opacity-95 transition disabled:opacity-60"
             >
-              {busy === 'profile' ? 'Creating Live Account…' : 'Create My Live Kugo Account'}
+              {busy === 'profile' ? 'Creating Account…' : 'Create My Verified Kugo Account'}
             </button>
           </form>
         ) : (
-          <div className="mt-5 space-y-2.5">
+          <div className="mt-5 space-y-3">
             <button
               type="button"
               disabled={busy !== null}
-              onClick={() => runConnect('evm')}
-              className="flex w-full items-center justify-between rounded-2xl border border-slate-200 bg-slate-50/70 p-3.5 text-left hover:border-amber-400 hover:bg-amber-50/40 transition disabled:opacity-60"
+              onClick={() => runVerifiedAuth('evm')}
+              className="flex w-full items-center justify-between rounded-2xl border border-slate-200 bg-slate-50/70 p-4 text-left hover:border-amber-400 hover:bg-amber-50/40 transition disabled:opacity-60"
             >
               <div className="flex items-center gap-3">
                 <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-orange-500/15 text-lg">
@@ -271,9 +282,11 @@ export const WalletConnectModal: React.FC<WalletConnectModalProps> = ({
                 </div>
                 <div>
                   <div className="text-sm font-bold text-slate-900">
-                    {busy === 'evm' ? 'Approve in your wallet…' : 'MetaMask / Browser Wallet'}
+                    {busy === 'evm' ? 'Sign challenge in MetaMask…' : 'MetaMask / Browser Wallet'}
                   </div>
-                  <div className="text-xs text-slate-500">Live EIP-1193 + CKB Omnilock signature</div>
+                  <div className="text-xs text-slate-500">
+                    Server-verified ECDSA signature (`ecrecover`)
+                  </div>
                 </div>
               </div>
               <span
@@ -288,8 +301,8 @@ export const WalletConnectModal: React.FC<WalletConnectModalProps> = ({
             <button
               type="button"
               disabled={busy !== null}
-              onClick={() => runConnect('passkey')}
-              className="flex w-full items-center justify-between rounded-2xl border border-slate-200 bg-slate-50/70 p-3.5 text-left hover:border-amber-400 hover:bg-amber-50/40 transition disabled:opacity-60"
+              onClick={() => runVerifiedAuth('passkey')}
+              className="flex w-full items-center justify-between rounded-2xl border border-slate-200 bg-slate-50/70 p-4 text-left hover:border-amber-400 hover:bg-amber-50/40 transition disabled:opacity-60"
             >
               <div className="flex items-center gap-3">
                 <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-amber-500/15 text-amber-600">
@@ -299,7 +312,9 @@ export const WalletConnectModal: React.FC<WalletConnectModalProps> = ({
                   <div className="text-sm font-bold text-slate-900">
                     {busy === 'passkey' ? 'Verify FaceID / Windows Hello…' : 'JoyID Passkey (CKB Testnet)'}
                   </div>
-                  <div className="text-xs text-slate-500">Real hardware passkey — zero extensions</div>
+                  <div className="text-xs text-slate-500">
+                    Hardware WebAuthn challenge + server-derived CKB key
+                  </div>
                 </div>
               </div>
               <span
@@ -310,56 +325,6 @@ export const WalletConnectModal: React.FC<WalletConnectModalProps> = ({
                 {passkeyReady ? 'Ready' : 'N/A'}
               </span>
             </button>
-
-            <button
-              type="button"
-              disabled={busy !== null}
-              onClick={() => runConnect('ckb')}
-              className="flex w-full items-center justify-between rounded-2xl border border-slate-200 bg-slate-50/70 p-3.5 text-left hover:border-amber-400 hover:bg-amber-50/40 transition disabled:opacity-60"
-            >
-              <div className="flex items-center gap-3">
-                <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-emerald-500/15 text-emerald-600 font-black text-xs">
-                  CKB
-                </div>
-                <div>
-                  <div className="text-sm font-bold text-slate-900">
-                    {busy === 'ckb' ? 'Connecting CKB extension…' : 'Nervos CKB Wallet (Rei)'}
-                  </div>
-                  <div className="text-xs text-slate-500">Native CKB browser extension</div>
-                </div>
-              </div>
-              <span
-                className={`rounded-full px-2.5 py-0.5 text-[10px] font-bold ${
-                  ckbReady ? 'bg-emerald-100 text-emerald-700' : 'bg-slate-200 text-slate-600'
-                }`}
-              >
-                {ckbReady ? 'Detected' : 'Extension'}
-              </span>
-            </button>
-
-            {/* Direct Real CKB Pudge Testnet Address (Reads Live On-Chain Balance!) */}
-            <div className="pt-2 border-t border-slate-100">
-              <div className="flex items-center gap-1.5 text-[11px] font-bold text-slate-500 mb-1.5">
-                <KeyRound className="h-3.5 w-3.5 text-amber-500" />
-                Or link your Nervos CKB Testnet address (reads live on-chain balance)
-              </div>
-              <div className="flex gap-2">
-                <input
-                  value={ckbInput}
-                  onChange={(e) => setCkbInput(e.target.value)}
-                  placeholder="ckt1qzda0cr08m85hc..."
-                  className="flex-1 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 font-mono text-xs text-slate-900 focus:border-amber-400 focus:outline-none"
-                />
-                <button
-                  type="button"
-                  disabled={busy !== null || !ckbInput.trim()}
-                  onClick={() => runConnect('direct')}
-                  className="rounded-xl bg-slate-900 px-3.5 py-2 text-xs font-bold text-white hover:bg-slate-800 transition disabled:opacity-50"
-                >
-                  Link
-                </button>
-              </div>
-            </div>
           </div>
         )}
 
@@ -371,7 +336,7 @@ export const WalletConnectModal: React.FC<WalletConnectModalProps> = ({
 
         <div className="mt-4 flex items-center gap-2 text-[11px] text-slate-400">
           <ShieldCheck className="h-4 w-4 text-amber-500 shrink-0" />
-          <span>Real wallet authentication. Kugo never stores seed phrases or private keys.</span>
+          <span>Every login requires a single-use server nonce &amp; cryptographic proof.</span>
         </div>
       </div>
     </div>
