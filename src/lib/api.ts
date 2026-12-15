@@ -1,0 +1,99 @@
+import type {
+  CorridorQuote,
+  CurrencyCode,
+  CurrencyMeta,
+  FiberChannel,
+  FiberNodeStatus,
+  KugoInvoice,
+  KugoPayment,
+  KugoUser,
+} from './types';
+
+async function apiJson<T>(url: string, init?: RequestInit): Promise<T> {
+  const res = await fetch(url, {
+    ...init,
+    headers: {
+      'Content-Type': 'application/json',
+      ...(init?.headers || {}),
+    },
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(data.error || `Request failed (${res.status})`);
+  }
+  return data as T;
+}
+
+export const kugoApi = {
+  getCorridors: () => apiJson<{ currencies: CurrencyMeta[] }>('/api/corridors'),
+  getMe: (handle: string) =>
+    apiJson<{
+      user: KugoUser;
+      node: FiberNodeStatus;
+      channels: FiberChannel[];
+      payments: KugoPayment[];
+    }>(`/api/me/${encodeURIComponent(handle)}`),
+  getDirectory: (q = '', exclude = '') =>
+    apiJson<{ users: KugoUser[] }>(
+      `/api/directory?q=${encodeURIComponent(q)}&exclude=${encodeURIComponent(exclude)}`
+    ),
+  getNearby: (exclude = '') =>
+    apiJson<{ peers: KugoUser[]; protocol: string }>(
+      `/api/nearby?exclude=${encodeURIComponent(exclude)}`
+    ),
+  getQuote: (amount: number, from: CurrencyCode, to: CurrencyCode, asset: 'RUSD' | 'CKB' = 'RUSD') =>
+    apiJson<{ quote: CorridorQuote }>(
+      `/api/quote?amount=${encodeURIComponent(amount)}&from=${from}&to=${to}&asset=${asset}`
+    ),
+  registerUser: (body: {
+    handle: string;
+    displayName: string;
+    homeCurrency: CurrencyCode;
+    city?: string;
+    role?: 'personal' | 'merchant';
+  }) =>
+    apiJson<{ user: KugoUser }>('/api/users/register', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  createInvoice: (body: {
+    recipientHandle: string;
+    amountLocal: number;
+    currency: CurrencyCode;
+    asset: 'RUSD' | 'CKB';
+    memo?: string;
+  }) =>
+    apiJson<{ invoice: KugoInvoice }>('/api/invoices', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  sendPayment: (body: {
+    fromHandle: string;
+    toHandle: string;
+    amountLocal: number;
+    fromCurrency: CurrencyCode;
+    toCurrency?: CurrencyCode;
+    asset: 'RUSD' | 'CKB';
+    memo?: string;
+    method: 'handle' | 'qr' | 'nearby';
+    invoiceAddress?: string;
+  }) =>
+    apiJson<{ payment: KugoPayment; sender: KugoUser; channel: FiberChannel }>('/api/payments/send', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  openChannel: (body: {
+    peerName: string;
+    corridorRegion: string;
+    asset: 'RUSD' | 'CKB';
+    fundingUsd: number;
+  }) =>
+    apiJson<{ channel: FiberChannel }>('/api/channels/open', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  closeChannel: (channelId: string) =>
+    apiJson<{ channel: FiberChannel }>(`/api/channels/${encodeURIComponent(channelId)}/close`, {
+      method: 'POST',
+    }),
+};
