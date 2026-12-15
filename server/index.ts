@@ -5,6 +5,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { z } from 'zod';
 import { CURRENCIES, calculateCorridorQuote, refreshLiveFxRates, type CurrencyCode } from './corridors.js';
+import { fetchRealCkbTestnetBalance, getCkbChainStatus } from './ckbRpc.js';
 import { fiberClient } from './fiberClient.js';
 import { kugoStore, type KugoInvoice, type KugoPayment } from './store.js';
 
@@ -19,10 +20,13 @@ if (fs.existsSync(envPath) && typeof process.loadEnvFile === 'function') {
 
 const currencyEnum = z.enum(['USD', 'NGN', 'IDR', 'KES', 'GBP', 'EUR', 'PHP', 'CKB']);
 
-const registerSchema = z.object({
-  handle: z.string().min(2).max(24),
-  displayName: z.string().min(2).max(48),
-  homeCurrency: currencyEnum,
+const walletSessionSchema = z.object({
+  walletAddress: z.string().min(10).max(160),
+  walletProvider: z.string().min(2).max(80),
+  chainLabel: z.string().max(80).optional(),
+  handle: z.string().min(2).max(24).optional(),
+  displayName: z.string().min(2).max(48).optional(),
+  homeCurrency: currencyEnum.optional(),
   city: z.string().max(40).optional(),
   role: z.enum(['personal', 'merchant']).optional(),
 });
@@ -60,11 +64,16 @@ export function createKugoApp() {
   app.use(express.json({ limit: '1mb' }));
 
   app.get('/api/health', async (_req, res) => {
-    const node = await fiberClient.getNodeStatus(kugoStore.channels);
+    const [node, ckb] = await Promise.all([
+      fiberClient.getNodeStatus(kugoStore.channels),
+      getCkbChainStatus(),
+    ]);
     res.json({
       ok: true,
       service: 'kugo-fiber-payments',
       ...node,
+      ckbTipBlock: ckb.tipBlockNumber,
+      ckbRpcConnected: ckb.connected,
       corridorsSupported: Object.keys(CURRENCIES).length,
       registeredHandles: kugoStore.users.size,
     });
@@ -110,12 +119,35 @@ export function createKugoApp() {
     });
   });
 
-  app.post('/api/users/register', (req, res) => {
-    const parsed = registerSchema.safeParse(req.body);
-    if (!parsed.success) {
-      res.status(400).json({ error: 'Please enter a valid name and handle.', issues: parsed.error.issues });
+  // Lookup existing wallet session (returns { exists: false } if wallet hasn't created a Kugo @handle yet)
+  app.get('/api/auth/wallet/:address', (req, res) => {
+    const user = kugoStore.findUserByWalletAddress(req.params.address);
+    if (!user) {
+      res.json({ exists: false, user: null });
       return;
     }
+    res.json({ exists: true, user });
+  });
+
+  // Real Wallet Session Login / Registration — Zero fake balances!
+  app.post('/api/auth/wallet-session', async (req, res) => {
+    const parsed = walletSessionSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Valid wallet address and details are required.', issues: parsed.error.issues });
+      return;
+    }
+
+    const existingByWallet = kugoStore.findUserByWalletAddress(parsed.data.walletAddress);
+    if (existingByWallet) {
+      res.json({ user: existingByWallet, isNew: false });
+      return;
+    }
+
+    if (!parsed.data.handle || !parsed.data.displayName || !parsed.data.homeCurrency) {
+      res.status(400).json({ error: 'Please pick a @handle, display name, and home currency to finish setup.' });
+      return;
+    }
+
     const cleanHandle = kugoStore.normalizeHandle(parsed.data.handle);
     if (cleanHandle.length < 2) {
       res.status(400).json({ error: 'Handle must have at least 2 letters or numbers.' });
@@ -125,8 +157,11 @@ export function createKugoApp() {
       res.status(409).json({ error: `@${cleanHandle} is already taken. Try another handle.` });
       return;
     }
+
     const meta = CURRENCIES[parsed.data.homeCurrency];
-    const user = kugoStore.registerUser({
+    const onChain = await fetchRealCkbTestnetBalance(parsed.data.walletAddress);
+
+    const user = kugoStore.registerWalletUser({
       handle: cleanHandle,
       displayName: parsed.data.displayName,
       homeCurrency: parsed.data.homeCurrency,
@@ -134,29 +169,49 @@ export function createKugoApp() {
       city: parsed.data.city || meta.country,
       flag: meta.flag,
       role: parsed.data.role,
+      walletAddress: parsed.data.walletAddress,
+      walletProvider: parsed.data.walletProvider,
+      chainLabel: parsed.data.chainLabel,
+      initialCkbBalance: onChain.ckbBalance,
+      verifiedOnChain: onChain.verifiedOnChain,
     });
-    res.status(201).json({ user });
+
+    res.status(201).json({ user, isNew: true });
   });
 
-  app.post('/api/users/:handle/wallet', (req, res) => {
+  // Sync live on-chain CKB Pudge Testnet balance for connected ckt1... address
+  app.post('/api/users/:handle/sync-chain', async (req, res) => {
     const user = kugoStore.getUser(req.params.handle);
     if (!user) {
-      res.status(404).json({ error: 'Kugo @handle not found' });
+      res.status(404).json({ error: 'Account not found' });
       return;
     }
-    const address = String(req.body?.address || '').trim();
-    const provider = String(req.body?.provider || 'Wallet').trim();
-    if (!address || address.length < 10) {
-      res.status(400).json({ error: 'Valid wallet address is required' });
+    const addr = user.connectedWallet?.address || '';
+    const onChain = await fetchRealCkbTestnetBalance(addr);
+    if (onChain.verifiedOnChain) {
+      user.ckbBalance = onChain.ckbBalance;
+      if (user.connectedWallet) user.connectedWallet.verifiedOnChain = true;
+      kugoStore.saveSnapshot();
+    }
+    res.json({ user, onChain });
+  });
+
+  // Explicit Testnet Faucet Deposit (user explicitly requests test RUSD/CKB to test Fiber sends)
+  app.post('/api/users/:handle/faucet', (req, res) => {
+    const user = kugoStore.getUser(req.params.handle);
+    if (!user) {
+      res.status(404).json({ error: 'Account not found' });
       return;
     }
-    user.connectedWallet = {
-      address,
-      provider,
-      connectedAt: new Date().toISOString(),
-    };
+    const amountUsd = Math.min(500, Math.max(10, Number(req.body?.amountUsd || 100)));
+    user.balanceUsd = Number((user.balanceUsd + amountUsd).toFixed(2));
+    user.ckbBalance = Number((user.ckbBalance + 2500).toFixed(2));
     kugoStore.saveSnapshot();
-    res.json({ user });
+    res.json({
+      user,
+      creditedUsd: amountUsd,
+      creditedCkb: 2500,
+    });
   });
 
   app.get('/api/me/:handle', async (req, res) => {
@@ -165,11 +220,18 @@ export function createKugoApp() {
       res.status(404).json({ error: 'Kugo @handle not found' });
       return;
     }
-    const node = await fiberClient.getNodeStatus(kugoStore.channels);
+    const [node, ckb] = await Promise.all([
+      fiberClient.getNodeStatus(kugoStore.channels),
+      getCkbChainStatus(),
+    ]);
     const payments = kugoStore.getPaymentsForHandle(user.handle);
     res.json({
       user,
-      node,
+      node: {
+        ...node,
+        ckbTipBlock: ckb.tipBlockNumber,
+        ckbRpcConnected: ckb.connected,
+      },
       channels: kugoStore.channels,
       payments,
     });
@@ -304,16 +366,15 @@ export function createKugoApp() {
     const ckbNeeded = Number(((quote.usdAmount + quote.kugoFeeUsd) * CURRENCIES.CKB.ratePerUsd).toFixed(2));
     if (parsed.data.asset === 'CKB') {
       if (ckbNeeded > sender.ckbBalance) {
-        res.status(400).json({ error: 'Not enough CKB balance for this transfer.' });
+        res.status(400).json({ error: 'Not enough CKB balance. Fund your wallet via CKB Testnet Faucet first.' });
         return;
       }
     } else if (quote.usdAmount + quote.kugoFeeUsd > sender.balanceUsd) {
-      res.status(400).json({ error: 'Not enough RUSD balance for this transfer.' });
+      res.status(400).json({ error: 'Not enough RUSD balance. Deposit Testnet RUSD to your Fiber channel first.' });
       return;
     }
 
-    // Use existing pending invoice if paying a QR invoice, otherwise mint a fresh Fiber HTLC invoice
-    let existingInvoice = parsed.data.invoiceAddress
+    const existingInvoice = parsed.data.invoiceAddress
       ? kugoStore.invoices.get(parsed.data.invoiceAddress)
       : undefined;
 
@@ -358,11 +419,10 @@ export function createKugoApp() {
     });
 
     if (settled.status !== 'Success') {
-      res.status(502).json({ error: 'Fiber HTLC preimage verification failed' });
+      res.status(502).json({ error: 'Fiber HTLC verification failed' });
       return;
     }
 
-    // Update channel & wallet balances atomically for the selected asset (RUSD or CKB)
     if (parsed.data.asset === 'CKB') {
       const ckbSent = Number((quote.usdAmount * CURRENCIES.CKB.ratePerUsd).toFixed(2));
       sender.ckbBalance = Number(Math.max(0, sender.ckbBalance - ckbNeeded).toFixed(2));

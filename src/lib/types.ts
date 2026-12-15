@@ -77,6 +77,8 @@ export interface FiberNodeStatus {
   activeChannels: number;
   totalLiquidityUsd: number;
   avgLatencyMs: number;
+  ckbTipBlock?: number | null;
+  ckbRpcConnected?: boolean;
 }
 
 export interface KugoInvoice {

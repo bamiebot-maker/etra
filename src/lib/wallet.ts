@@ -1,9 +1,28 @@
 export interface ConnectedWallet {
   address: string;
-  provider: 'MetaMask / EVM (CKB Omnilock)' | 'Nervos CKB Extension' | 'JoyID Passkey (WebAuthn)';
+  provider:
+    | 'MetaMask / EVM (CKB Omnilock)'
+    | 'Nervos CKB Extension'
+    | 'JoyID Passkey (WebAuthn)'
+    | 'CKB Testnet Address';
   chainLabel: string;
   signature?: string;
   connectedAt: string;
+}
+
+export function connectDirectCkbAddress(ckbAddress: string): ConnectedWallet {
+  const clean = ckbAddress.trim();
+  if (!clean.startsWith('ckt1') || clean.length < 30) {
+    throw new Error('Enter a valid Nervos CKB Testnet address starting with ckt1...');
+  }
+  const wallet: ConnectedWallet = {
+    address: clean,
+    provider: 'CKB Testnet Address',
+    chainLabel: 'Nervos CKB Pudge Testnet',
+    connectedAt: new Date().toISOString(),
+  };
+  saveWallet(wallet);
+  return wallet;
 }
 
 const STORAGE_KEY = 'kugo_connected_wallet_v1';
