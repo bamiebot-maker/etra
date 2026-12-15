@@ -67,6 +67,8 @@ export const kugoApi = {
       method: 'POST',
       body: JSON.stringify(body),
     }),
+  getInvoice: (invoiceAddress: string) =>
+    apiJson<{ invoice: KugoInvoice }>(`/api/invoices/${encodeURIComponent(invoiceAddress)}`),
   sendPayment: (body: {
     fromHandle: string;
     toHandle: string;

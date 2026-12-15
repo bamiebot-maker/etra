@@ -10,6 +10,7 @@
     "build": "tsc --noEmit && vite build",
     "start": "tsx server/index.ts",
     "test": "tsx server/test-unit.ts && tsx server/test-e2e.ts",
+    "verify": "npm run build && npm test",
     "test:unit": "tsx server/test-unit.ts",
     "test:e2e": "tsx server/test-e2e.ts"
   },

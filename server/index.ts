@@ -109,12 +109,21 @@ export function createKugoApp() {
   app.post('/api/users/register', (req, res) => {
     const parsed = registerSchema.safeParse(req.body);
     if (!parsed.success) {
-      res.status(400).json({ error: 'Invalid registration details', issues: parsed.error.issues });
+      res.status(400).json({ error: 'Please enter a valid name and handle.', issues: parsed.error.issues });
+      return;
+    }
+    const cleanHandle = kugoStore.normalizeHandle(parsed.data.handle);
+    if (cleanHandle.length < 2) {
+      res.status(400).json({ error: 'Handle must have at least 2 letters or numbers.' });
+      return;
+    }
+    if (kugoStore.hasUser(cleanHandle)) {
+      res.status(409).json({ error: `@${cleanHandle} is already taken. Try another handle.` });
       return;
     }
     const meta = CURRENCIES[parsed.data.homeCurrency];
     const user = kugoStore.registerUser({
-      handle: parsed.data.handle,
+      handle: cleanHandle,
       displayName: parsed.data.displayName,
       homeCurrency: parsed.data.homeCurrency,
       country: meta.country,
@@ -161,6 +170,7 @@ export function createKugoApp() {
       fundingUsd: parsed.data.fundingUsd,
     });
     kugoStore.channels.unshift(channel);
+    kugoStore.saveSnapshot();
     res.status(201).json({ channel });
   });
 
@@ -170,7 +180,13 @@ export function createKugoApp() {
       res.status(404).json({ error: 'Channel not found' });
       return;
     }
+    const openCount = kugoStore.channels.filter((c) => c.state === 'CHANNEL_READY').length;
+    if (ch.state === 'CHANNEL_READY' && openCount <= 1) {
+      res.status(409).json({ error: 'Keep at least one active Fiber channel open so you can send money.' });
+      return;
+    }
     ch.state = 'CLOSED';
+    kugoStore.saveSnapshot();
     res.json({ channel: ch });
   });
 
@@ -217,6 +233,7 @@ export function createKugoApp() {
     };
 
     kugoStore.invoices.set(invoice.invoiceAddress, invoice);
+    kugoStore.saveSnapshot();
     res.status(201).json({ invoice });
   });
 
@@ -259,8 +276,14 @@ export function createKugoApp() {
       parsed.data.asset
     );
 
-    if (quote.usdAmount + quote.kugoFeeUsd > sender.balanceUsd) {
-      res.status(400).json({ error: 'Insufficient RUSD channel balance for this transfer' });
+    const ckbNeeded = Number(((quote.usdAmount + quote.kugoFeeUsd) * CURRENCIES.CKB.ratePerUsd).toFixed(2));
+    if (parsed.data.asset === 'CKB') {
+      if (ckbNeeded > sender.ckbBalance) {
+        res.status(400).json({ error: 'Not enough CKB balance for this transfer.' });
+        return;
+      }
+    } else if (quote.usdAmount + quote.kugoFeeUsd > sender.balanceUsd) {
+      res.status(400).json({ error: 'Not enough RUSD balance for this transfer.' });
       return;
     }
 
@@ -314,10 +337,16 @@ export function createKugoApp() {
       return;
     }
 
-    // Mutate channel balances & user wallets atomically
-    sender.balanceUsd = Number(Math.max(0, sender.balanceUsd - quote.usdAmount - quote.kugoFeeUsd).toFixed(2));
+    // Update channel & wallet balances atomically for the selected asset (RUSD or CKB)
+    if (parsed.data.asset === 'CKB') {
+      const ckbSent = Number((quote.usdAmount * CURRENCIES.CKB.ratePerUsd).toFixed(2));
+      sender.ckbBalance = Number(Math.max(0, sender.ckbBalance - ckbNeeded).toFixed(2));
+      recipient.ckbBalance = Number((recipient.ckbBalance + ckbSent).toFixed(2));
+    } else {
+      sender.balanceUsd = Number(Math.max(0, sender.balanceUsd - quote.usdAmount - quote.kugoFeeUsd).toFixed(2));
+      recipient.balanceUsd = Number((recipient.balanceUsd + quote.usdAmount).toFixed(2));
+    }
     sender.totalSavedUsd = Number((sender.totalSavedUsd + quote.savingsVsLegacyUsd).toFixed(2));
-    recipient.balanceUsd = Number((recipient.balanceUsd + quote.usdAmount).toFixed(2));
 
     activeChannel.localBalanceUsd = Number(Math.max(0, activeChannel.localBalanceUsd - quote.usdAmount).toFixed(2));
     activeChannel.remoteBalanceUsd = Number((activeChannel.remoteBalanceUsd + quote.usdAmount).toFixed(2));
@@ -353,6 +382,7 @@ export function createKugoApp() {
     };
 
     kugoStore.payments.unshift(payment);
+    kugoStore.saveSnapshot();
 
     res.status(201).json({
       payment,

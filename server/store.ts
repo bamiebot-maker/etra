@@ -1,4 +1,7 @@
 import crypto from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import type { CurrencyCode } from './corridors.js';
 import type { FiberChannel } from './fiberClient.js';
 
@@ -365,16 +368,74 @@ class KugoStore {
   channels: FiberChannel[];
   invoices: Map<string, KugoInvoice>;
   payments: KugoPayment[];
+  private stateFile: string | null;
 
   constructor() {
     this.users = new Map(INITIAL_USERS.map((u) => [u.handle, { ...u }]));
     this.channels = INITIAL_CHANNELS.map((c) => ({ ...c }));
     this.invoices = new Map();
     this.payments = makeInitialPayments();
+    this.stateFile =
+      process.env.KUGO_EPHEMERAL === '1'
+        ? null
+        : process.env.VERCEL
+          ? path.join(os.tmpdir(), 'kugo-fiber-state.json')
+          : path.join(process.cwd(), 'data', 'kugo-fiber-state.json');
+    this.loadSnapshot();
+  }
+
+  private loadSnapshot() {
+    if (!this.stateFile) return;
+    try {
+      if (!fs.existsSync(this.stateFile)) return;
+      const raw = JSON.parse(fs.readFileSync(this.stateFile, 'utf8')) as {
+        users?: KugoUser[];
+        channels?: FiberChannel[];
+        invoices?: KugoInvoice[];
+        payments?: KugoPayment[];
+      };
+      if (Array.isArray(raw.users) && raw.users.length > 0) {
+        this.users = new Map(raw.users.map((u) => [u.handle, u]));
+      }
+      if (Array.isArray(raw.channels) && raw.channels.length > 0) {
+        this.channels = raw.channels;
+      }
+      if (Array.isArray(raw.invoices)) {
+        this.invoices = new Map(raw.invoices.map((i) => [i.invoiceAddress, i]));
+      }
+      if (Array.isArray(raw.payments)) {
+        this.payments = raw.payments;
+      }
+    } catch {
+      // ignore corrupted or unreadable temp state
+    }
+  }
+
+  saveSnapshot() {
+    if (!this.stateFile) return;
+    try {
+      fs.mkdirSync(path.dirname(this.stateFile), { recursive: true });
+      fs.writeFileSync(
+        this.stateFile,
+        JSON.stringify({
+          users: Array.from(this.users.values()),
+          channels: this.channels,
+          invoices: Array.from(this.invoices.values()).slice(-100),
+          payments: this.payments.slice(0, 200),
+        }),
+        'utf8'
+      );
+    } catch {
+      // ignore write errors in read-only sandboxes
+    }
   }
 
   normalizeHandle(raw: string): string {
     return raw.trim().replace(/^@+/, '').toLowerCase().replace(/[^a-z0-9_]/g, '');
+  }
+
+  hasUser(handle: string): boolean {
+    return this.users.has(this.normalizeHandle(handle));
   }
 
   getUser(handle: string): KugoUser | undefined {
@@ -404,7 +465,7 @@ class KugoStore {
       role: input.role ?? 'personal',
       avatarGradient: GRADIENTS[this.users.size % GRADIENTS.length],
       pubkey: makePubkey(clean),
-      balanceUsd: 250.0, // Testnet welcome RUSD balance so new users can send right away!
+      balanceUsd: 250.0,
       ckbBalance: 5000,
       totalSavedUsd: 0,
       nearbyActive: true,
@@ -412,6 +473,7 @@ class KugoStore {
       verified: true,
     };
     this.users.set(clean, user);
+    this.saveSnapshot();
     return user;
   }
 

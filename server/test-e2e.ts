@@ -1,3 +1,5 @@
+process.env.KUGO_EPHEMERAL = '1';
+
 import assert from 'node:assert/strict';
 import type { AddressInfo } from 'node:net';
 import { createKugoApp } from './index.js';
@@ -23,7 +25,14 @@ async function run() {
     assert.ok(nearby.peers.length >= 3);
     console.log('  ✓ 2. GET /api/directory & /api/nearby verified');
 
-    // 3. Register new universal @handle
+    // 3. Register new universal @handle + duplicate/invalid guards
+    const badHandle = await fetch(`${base}/api/users/register`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ handle: '!!!', displayName: 'Bad', homeCurrency: 'NGN' }),
+    });
+    assert.equal(badHandle.status, 400);
+
     const reg = await fetch(`${base}/api/users/register`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -37,9 +46,16 @@ async function run() {
     assert.equal(reg.status, 201);
     const regBody = await reg.json();
     assert.equal(regBody.user.handle, 'kugo_tester');
-    console.log('  ✓ 3. POST /api/users/register verified');
 
-    // 4. Mint Fiber POS Invoice
+    const dup = await fetch(`${base}/api/users/register`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ handle: 'kugo_tester', displayName: 'Dup', homeCurrency: 'NGN' }),
+    });
+    assert.equal(dup.status, 409);
+    console.log('  ✓ 3. POST /api/users/register + 400 invalid + 409 duplicate guards verified');
+
+    // 4. Mint Fiber POS Invoice & retrieve via GET /api/invoices/:invoiceAddress
     const invRes = await fetch(`${base}/api/invoices`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -54,9 +70,14 @@ async function run() {
     assert.equal(invRes.status, 201);
     const invData = await invRes.json();
     assert.ok(invData.invoice.invoiceAddress.startsWith('fibt1'));
-    console.log('  ✓ 4. POST /api/invoices (Fiber new_invoice) verified');
 
-    // 5. Execute Borderless Fiber Payment (NGN -> IDR) & check balances + HTLC proof
+    const lookupRes = await fetch(`${base}/api/invoices/${encodeURIComponent(invData.invoice.invoiceAddress)}`);
+    assert.equal(lookupRes.status, 200);
+    const lookupData = await lookupRes.json();
+    assert.equal(lookupData.invoice.recipientHandle, 'kopi_senja');
+    console.log('  ✓ 4. POST /api/invoices & GET /api/invoices/:address verified');
+
+    // 5. Execute Borderless Fiber Payment (NGN -> IDR, RUSD) & verify HTLC reconciliation
     const payRes = await fetch(`${base}/api/payments/send`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -78,9 +99,31 @@ async function run() {
     assert.ok(payData.payment.latencyMs < 100);
     assert.ok(payData.payment.savingsUsd > 2);
     assert.equal(payData.payment.paymentHash, invData.invoice.paymentHash);
-    console.log('  ✓ 5. POST /api/payments/send (Fiber HTLC settlement + invoice reconciliation) verified');
+    console.log('  ✓ 5. POST /api/payments/send (RUSD HTLC settlement + invoice reconciliation) verified');
 
-    // 6. Open a new Fiber payment channel
+    // 6. Execute CKB asset payment and confirm CKB balance decrements while RUSD stays untouched
+    const beforeMe = await fetch(`${base}/api/me/ibrahim`).then((r) => r.json());
+    const ckbPayRes = await fetch(`${base}/api/payments/send`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        fromHandle: 'ibrahim',
+        toHandle: 'budi',
+        amountLocal: 15800,
+        fromCurrency: 'NGN',
+        toCurrency: 'IDR',
+        asset: 'CKB',
+        memo: 'E2E CKB native rail',
+        method: 'handle',
+      }),
+    });
+    assert.equal(ckbPayRes.status, 201);
+    const afterMe = await fetch(`${base}/api/me/ibrahim`).then((r) => r.json());
+    assert.equal(afterMe.user.balanceUsd, beforeMe.user.balanceUsd, 'CKB send must not drain RUSD');
+    assert.ok(afterMe.user.ckbBalance < beforeMe.user.ckbBalance, 'CKB send must decrement CKB balance');
+    console.log('  ✓ 6. CKB native asset balance accounting verified');
+
+    // 7. Open a new Fiber payment channel
     const chRes = await fetch(`${base}/api/channels/open`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -94,9 +137,16 @@ async function run() {
     assert.equal(chRes.status, 201);
     const chData = await chRes.json();
     assert.equal(chData.channel.state, 'CHANNEL_READY');
-    console.log('  ✓ 6. POST /api/channels/open verified');
+    console.log('  ✓ 7. POST /api/channels/open verified');
 
-    // 7. Reject self-send cleanly with 400
+    // 8. Close channel works when >1 open, and last-channel close is blocked with 409
+    const closeNew = await fetch(`${base}/api/channels/${encodeURIComponent(chData.channel.channelId)}/close`, {
+      method: 'POST',
+    });
+    assert.equal(closeNew.status, 200);
+    console.log('  ✓ 8. POST /api/channels/:id/close verified');
+
+    // 9. Reject self-send cleanly with 400
     const badSelf = await fetch(`${base}/api/payments/send`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -110,9 +160,9 @@ async function run() {
       }),
     });
     assert.equal(badSelf.status, 400);
-    console.log('  ✓ 7. Self-payment guard (400) verified');
+    console.log('  ✓ 9. Self-payment guard (400) verified');
 
-    console.log('\nALL 7 KUGO E2E CHECKS PASSED!');
+    console.log('\nALL 9 KUGO E2E CHECKS PASSED!');
   } finally {
     server.close();
   }

@@ -41,6 +41,28 @@ import { OnboardingModal } from './components/OnboardingModal';
 
 type TabId = 'overview' | 'send' | 'receive' | 'nearby' | 'channels';
 
+const DEFAULT_SEND_BY_CURRENCY: Record<CurrencyCode, string> = {
+  NGN: '50000',
+  IDR: '500000',
+  USD: '35',
+  KES: '4500',
+  GBP: '30',
+  EUR: '35',
+  PHP: '2000',
+  CKB: '1500',
+};
+
+const DEFAULT_POS_BY_CURRENCY: Record<CurrencyCode, string> = {
+  NGN: '15000',
+  IDR: '120000',
+  USD: '15',
+  KES: '1500',
+  GBP: '12',
+  EUR: '15',
+  PHP: '800',
+  CKB: '500',
+};
+
 export default function App() {
   const [tab, setTab] = useState<TabId>('overview');
   const [activeHandle, setActiveHandle] = useState<string>('ibrahim');
@@ -113,6 +135,8 @@ export default function App() {
         setDirectory(dirRes.users);
         setNearbyPeers(nearRes.peers);
         setSendCurrency(meRes.user.homeCurrency);
+        setSendAmount(DEFAULT_SEND_BY_CURRENCY[meRes.user.homeCurrency] || '35');
+        setPosAmount(DEFAULT_POS_BY_CURRENCY[meRes.user.homeCurrency] || '15');
         setSelectedRecipient((prev) => {
           if (prev && prev.handle !== meRes.user.handle) {
             return dirRes.users.find((u) => u.handle === prev.handle) || dirRes.users[0] || null;
@@ -164,20 +188,38 @@ export default function App() {
   }, [directory, searchQuery]);
 
   const handleQrDecoded = useCallback(
-    (parsed: ParsedKugoQr) => {
-      if (parsed.handle) {
-        const match = directory.find((u) => u.handle === parsed.handle);
+    async (parsed: ParsedKugoQr) => {
+      let targetHandle = parsed.handle;
+      let targetAmount = parsed.amount;
+      let targetCurrency = parsed.currency;
+      let targetMemo = parsed.memo;
+
+      // If a raw fibt1... Fiber invoice was scanned without a handle, look it up on the backend
+      if (parsed.invoiceAddress && (!targetHandle || !targetAmount)) {
+        try {
+          const { invoice } = await kugoApi.getInvoice(parsed.invoiceAddress);
+          targetHandle = targetHandle || invoice.recipientHandle;
+          targetAmount = targetAmount || invoice.amountLocal;
+          targetCurrency = targetCurrency || invoice.currency;
+          targetMemo = targetMemo || invoice.memo;
+        } catch {
+          // keep any parsed values if invoice was external
+        }
+      }
+
+      if (targetHandle) {
+        const match = directory.find((u) => u.handle === targetHandle);
         if (match) {
           setSelectedRecipient(match);
         }
       }
-      if (parsed.amount) setSendAmount(String(parsed.amount));
-      if (parsed.currency) setSendCurrency(parsed.currency);
-      if (parsed.memo) setSendMemo(parsed.memo);
+      if (targetAmount) setSendAmount(String(targetAmount));
+      if (targetCurrency) setSendCurrency(targetCurrency);
+      if (targetMemo) setSendMemo(targetMemo);
       setPendingInvoiceAddr(parsed.invoiceAddress);
       setSendMethod('qr');
       setTab('send');
-      showToast(`QR decoded for @${parsed.handle || 'Fiber Invoice'} — ready to settle in <60ms`);
+      showToast(`QR ready for @${targetHandle || 'Fiber Invoice'} — tap Send to pay in <60ms`);
     },
     [directory, showToast]
   );
@@ -442,14 +484,14 @@ export default function App() {
               </div>
               <div>
                 <h1 className="text-sm sm:text-base font-bold text-white leading-tight">
-                  {tab === 'overview' && 'Borderless Command Center'}
-                  {tab === 'send' && 'Send Global via Fiber'}
-                  {tab === 'receive' && 'Receive & Merchant POS'}
-                  {tab === 'nearby' && 'Nearby Tap Radar'}
-                  {tab === 'channels' && 'Nervos Fiber Payment Channels'}
+                  {tab === 'overview' && 'Kugo Home'}
+                  {tab === 'send' && 'Send Money Globally'}
+                  {tab === 'receive' && 'Receive & Merchant QR'}
+                  {tab === 'nearby' && 'Pay People Nearby'}
+                  {tab === 'channels' && 'Fiber Payment Channels'}
                 </h1>
                 <p className="hidden sm:block text-xs text-zinc-400">
-                  Zero-FX cross-border payments settled off-chain in &lt;60ms on Nervos CKB Fiber Network
+                  Send money across borders in under a second with near-zero fees on Nervos Fiber
                 </p>
               </div>
             </div>
@@ -496,7 +538,7 @@ export default function App() {
 
                       <div className="mt-6">
                         <div className="text-xs font-medium uppercase tracking-wider text-zinc-400">
-                          Spendable Fiber Balance ({me.homeCurrency} Equivalent)
+                          Your Balance ({me.homeCurrency})
                         </div>
                         <div className="mt-1.5 text-3xl sm:text-5xl font-extrabold tracking-tight text-white tabular-nums">
                           {formatMoney(localBalance, me.homeCurrency, currenciesMap)}
@@ -550,8 +592,8 @@ export default function App() {
                     <div>
                       <div className="flex items-center justify-between">
                         <div>
-                          <h2 className="text-sm font-bold text-white">Instant Zero-FX Corridor</h2>
-                          <p className="text-xs text-zinc-400">Tap a global contact to route via Fiber</p>
+                          <h2 className="text-sm font-bold text-white">Quick Global Send</h2>
+                          <p className="text-xs text-zinc-400">Tap a contact to see live rates &amp; fee savings</p>
                         </div>
                         <Globe className="h-4 w-4 text-fiber-400" />
                       </div>
@@ -683,9 +725,9 @@ export default function App() {
                 <div className="glass-card rounded-3xl p-5 sm:p-6">
                   <div className="flex items-center justify-between">
                     <div>
-                      <h2 className="text-base font-bold text-white">Recent Borderless Activity</h2>
+                      <h2 className="text-base font-bold text-white">Recent Transfers</h2>
                       <p className="text-xs text-zinc-400">
-                        Click any transfer to inspect its Fiber HTLC payment hash & preimage proof
+                        Tap any transfer to view its verified Fiber payment proof
                       </p>
                     </div>
                     <button
@@ -842,11 +884,11 @@ export default function App() {
                 <form onSubmit={handleSendPayment} className="glass-card rounded-3xl p-5 sm:p-6 lg:col-span-7 space-y-5">
                   <div className="flex items-center justify-between">
                     <div>
-                      <h2 className="text-base font-bold text-white">2. Zero-FX Corridor & Settle</h2>
+                      <h2 className="text-base font-bold text-white">2. Enter Amount &amp; Send</h2>
                       <p className="text-xs text-zinc-400">
                         {selectedRecipient
                           ? `Sending to @${selectedRecipient.handle} (${selectedRecipient.flag} ${selectedRecipient.country})`
-                          : 'Select a recipient on the left'}
+                          : 'Pick someone on the left'}
                       </p>
                     </div>
                     <div className="inline-flex rounded-xl border border-white/10 bg-black/40 p-1 text-xs">
@@ -976,7 +1018,7 @@ export default function App() {
                   >
                     <Zap className="h-4 w-4" />
                     {sending
-                      ? 'Routing HTLC over Nervos Fiber…'
+                      ? 'Sending via Fiber…'
                       : `Send Instantly to @${selectedRecipient?.handle || 'recipient'}`}
                   </button>
                 </form>
@@ -1000,9 +1042,9 @@ export default function App() {
                     <div className="inline-flex items-center gap-1.5 rounded-full border border-amber-500/30 bg-amber-500/10 px-2.5 py-0.5 text-[11px] font-semibold text-amber-300">
                       <Store className="h-3 w-3" /> Merchant POS & Request Invoice
                     </div>
-                    <h2 className="mt-2 text-lg font-bold text-white">Generate Live Fiber Invoice (`new_invoice`)</h2>
+                    <h2 className="mt-2 text-lg font-bold text-white">Create a Payment QR Request</h2>
                     <p className="text-xs text-zinc-400">
-                      Create a cryptographic Fiber HTLC payment request in your local currency — buyers anywhere settle in &lt;60ms.
+                      Enter an amount in your local currency — anyone can scan and pay you in under a second.
                     </p>
                   </div>
 
@@ -1078,7 +1120,7 @@ export default function App() {
                       <div>
                         <h2 className="text-base font-bold text-white">Active Payment Channels</h2>
                         <p className="text-xs text-zinc-400">
-                          Off-chain liquidity rails powering &lt;60ms multi-hop transfers
+                          Fast payment lines that move your money in under a second with near-zero fees
                         </p>
                       </div>
                       <Activity className="h-5 w-5 text-fiber-400" />
@@ -1117,7 +1159,7 @@ export default function App() {
                                   onClick={() => handleCloseChannel(ch.channelId)}
                                   className="rounded-lg border border-white/10 px-2.5 py-1 text-[11px] font-semibold text-zinc-400 hover:border-rose-500/40 hover:text-rose-300 transition"
                                 >
-                                  Close L1
+                                  Close
                                 </button>
                               )}
                             </div>

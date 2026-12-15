@@ -62,8 +62,8 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
               <UserPlus className="h-5 w-5" />
             </div>
             <div>
-              <h3 className="text-base font-bold text-white">Universal Kugo Identity</h3>
-              <p className="text-xs text-zinc-400">Switch corridor persona or claim a new @handle</p>
+              <h3 className="text-base font-bold text-white">Your Kugo Account</h3>
+              <p className="text-xs text-zinc-400">Switch account or create a new @handle</p>
             </div>
           </div>
           <button
@@ -75,10 +75,10 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
           </button>
         </div>
 
-        {/* Instant persona switcher */}
+        {/* Instant account switcher */}
         <div className="mt-4">
           <div className="text-[11px] font-semibold uppercase tracking-wider text-zinc-500">
-            Instant Demo Personas
+            Quick Switch Accounts
           </div>
           <div className="mt-2 grid grid-cols-2 gap-2">
             {quickAccounts.slice(0, 4).map((acc) => (
@@ -109,7 +109,7 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
         {/* Claim brand new handle */}
         <form onSubmit={submit} className="mt-5 space-y-3 border-t border-white/10 pt-4">
           <div className="text-[11px] font-semibold uppercase tracking-wider text-zinc-500">
-            Or Claim a New @handle (Gets $250 Testnet RUSD)
+            Or Create a New @handle (Starts with $250 Test RUSD)
           </div>
           <div className="grid grid-cols-2 gap-2.5">
             <div>
@@ -179,7 +179,7 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
             disabled={saving}
             className="w-full rounded-xl bg-fiber-500 py-2.5 text-xs font-bold text-black hover:bg-fiber-400 transition disabled:opacity-50"
           >
-            {saving ? 'Creating Fiber Identity…' : 'Claim @handle & Open Wallet'}
+            {saving ? 'Creating Account…' : 'Create @handle & Open Wallet'}
           </button>
         </form>
       </div>

@@ -34,13 +34,13 @@ export const ProofDrawer: React.FC<ProofDrawerProps> = ({ payment, currencies, o
             </div>
             <div>
               <div className="flex items-center gap-2">
-                <h3 className="text-base font-bold text-white">Fiber HTLC Settled</h3>
+                <h3 className="text-base font-bold text-white">Payment Sent &amp; Verified</h3>
                 <span className="rounded-full bg-fiber-500/15 px-2 py-0.5 font-mono text-[11px] font-semibold text-fiber-400">
                   {payment.latencyMs}ms
                 </span>
               </div>
               <p className="text-xs text-zinc-400">
-                @{payment.fromHandle} → @{payment.toHandle} · {payment.method.toUpperCase()}
+                @{payment.fromHandle} → @{payment.toHandle} · Paid via {payment.method.toUpperCase()}
               </p>
             </div>
           </div>
@@ -80,11 +80,11 @@ export const ProofDrawer: React.FC<ProofDrawerProps> = ({ payment, currencies, o
           </div>
         </div>
 
-        {/* Multi-Hop Fiber Route */}
+        {/* Payment Route */}
         <div className="mt-4 rounded-2xl border border-white/10 bg-black/40 p-4">
           <div className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-zinc-400">
             <Zap className="h-3.5 w-3.5 text-fiber-400" />
-            Off-Chain Fiber Route ({payment.asset})
+            Fiber Route ({payment.asset})
           </div>
           <div className="mt-2.5 flex flex-wrap items-center gap-1.5 text-xs">
             {payment.routeHops.map((hop, idx) => (
@@ -100,17 +100,17 @@ export const ProofDrawer: React.FC<ProofDrawerProps> = ({ payment, currencies, o
           </div>
         </div>
 
-        {/* Cryptographic Proof Fields */}
+        {/* Fiber Proof Fields */}
         <div className="mt-4 space-y-2.5">
           <div className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-zinc-400">
             <ShieldCheck className="h-3.5 w-3.5 text-fiber-400" />
-            Cryptographic HTLC Proof ({payment.mode === 'live_fnn_rpc' ? 'Live FNN RPC' : 'Hosted Fiber Engine'})
+            Fiber Payment Proof ({payment.mode === 'live_fnn_rpc' ? 'Live Testnet Node' : 'Hosted Fiber Engine'})
           </div>
           {[
             { label: 'Channel ID', key: 'ch', val: payment.channelId },
             { label: 'Fiber Invoice', key: 'inv', val: payment.invoiceAddress },
-            { label: 'SHA-256 Payment Hash', key: 'hash', val: payment.paymentHash },
-            { label: 'HTLC Preimage Secret', key: 'pre', val: payment.preimage },
+            { label: 'Payment Hash (SHA-256)', key: 'hash', val: payment.paymentHash },
+            { label: 'Delivery Proof Code (Preimage)', key: 'pre', val: payment.preimage },
           ].map((row) => (
             <div
               key={row.key}
