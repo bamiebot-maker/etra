@@ -5,6 +5,7 @@ import {
   ArrowLeftRight,
   ArrowRight,
   ArrowUpRight,
+  Camera,
   Check,
   CheckCircle2,
   Copy,
@@ -23,6 +24,7 @@ import {
   ShieldCheck,
   Sparkles,
   Store,
+  Trash2,
   User,
   Wallet,
   Zap,
@@ -174,6 +176,7 @@ export default function App() {
 
   // Send state
   const [searchQuery, setSearchQuery] = useState('');
+  const [manualHandleInput, setManualHandleInput] = useState('');
   const [txFilter, setTxFilter] = useState<'all' | 'sent' | 'received'>('all');
   const [txSearch, setTxSearch] = useState('');
   const [selectedRecipient, setSelectedRecipient] = useState<KugoUser | null>(null);
@@ -202,6 +205,14 @@ export default function App() {
   const [openingChannel, setOpeningChannel] = useState(false);
   const [syncingChain, setSyncingChain] = useState(false);
   const [claimingFaucet, setClaimingFaucet] = useState(false);
+
+  // Profile editing & photo upload state
+  const [profileName, setProfileName] = useState('');
+  const [profileCity, setProfileCity] = useState('');
+  const [profileCurrency, setProfileCurrency] = useState<CurrencyCode>('NGN');
+  const [profileNearby, setProfileNearby] = useState(false);
+  const [savingProfile, setSavingProfile] = useState(false);
+  const [uploadingPhoto, setUploadingPhoto] = useState(false);
 
   // Modals & UI feedback
   const [scannerOpen, setScannerOpen] = useState(false);
@@ -265,6 +276,10 @@ export default function App() {
       setSendCurrency(meRes.user.homeCurrency);
       setSendAmount(DEFAULT_SEND_BY_CURRENCY[meRes.user.homeCurrency] || '20');
       setPosAmount(DEFAULT_POS_BY_CURRENCY[meRes.user.homeCurrency] || '10');
+      setProfileName(meRes.user.displayName);
+      setProfileCity(meRes.user.city);
+      setProfileCurrency(meRes.user.homeCurrency);
+      setProfileNearby(Boolean(meRes.user.nearbyActive));
       await loadPublicData(meRes.user.handle);
     } catch {
       // Invalid / expired / tampered Bearer token -> clear session immediately!
@@ -385,10 +400,82 @@ export default function App() {
       const res = await kugoApi.requestTestnetFaucet(100);
       setMe(res.user);
       showToast(`Deposited +$${res.creditedUsd} Testnet RUSD & +${res.creditedCkb} CKB`);
-    } catch {
-      showToast('Faucet request failed');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Testnet funding failed');
     } finally {
       setClaimingFaucet(false);
+    }
+  };
+
+  const handleSaveProfile = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!me) return;
+    setSavingProfile(true);
+    try {
+      const res = await kugoApi.updateProfile({
+        displayName: profileName,
+        city: profileCity,
+        homeCurrency: profileCurrency,
+        nearbyActive: profileNearby,
+      });
+      setMe(res.user);
+      await loadPublicData(res.user.handle);
+      showToast('Profile saved cleanly!');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Could not update profile');
+    } finally {
+      setSavingProfile(false);
+    }
+  };
+
+  const handleAvatarFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file || !me) return;
+    setUploadingPhoto(true);
+    const img = new Image();
+    const objectUrl = URL.createObjectURL(file);
+    img.onload = async () => {
+      try {
+        const canvas = document.createElement('canvas');
+        const maxSide = 256;
+        const scale = Math.min(1, maxSide / Math.max(img.width, img.height));
+        const w = Math.max(64, Math.round(img.width * scale));
+        const h = Math.max(64, Math.round(img.height * scale));
+        canvas.width = w;
+        canvas.height = h;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) throw new Error('Canvas unavailable');
+        ctx.drawImage(img, 0, 0, w, h);
+        const compressedDataUrl = canvas.toDataURL('image/jpeg', 0.82);
+        const res = await kugoApi.updateProfile({ avatarUrl: compressedDataUrl });
+        setMe(res.user);
+        showToast('Profile picture updated!');
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : 'Failed to upload photo');
+      } finally {
+        URL.revokeObjectURL(objectUrl);
+        setUploadingPhoto(false);
+      }
+    };
+    img.onerror = () => {
+      URL.revokeObjectURL(objectUrl);
+      setUploadingPhoto(false);
+      showToast('Please select a valid PNG or JPG image.');
+    };
+    img.src = objectUrl;
+  };
+
+  const handleRemoveAvatar = async () => {
+    if (!me) return;
+    setUploadingPhoto(true);
+    try {
+      const res = await kugoApi.updateProfile({ avatarUrl: '' });
+      setMe(res.user);
+      showToast('Profile picture removed');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Could not remove photo');
+    } finally {
+      setUploadingPhoto(false);
     }
   };
 
@@ -470,7 +557,15 @@ export default function App() {
 
   const handleSendPayment = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!me || !selectedRecipient) return;
+    if (!me) return;
+    const recipientHandle =
+      selectedRecipient?.handle || manualHandleInput.trim().replace(/^@+/, '').toLowerCase();
+    if (!recipientHandle) {
+      setSendError('Select or enter a recipient @handle.');
+      return;
+    }
+    const targetCurrency = selectedRecipient?.homeCurrency || sendCurrency;
+    const targetFlag = selectedRecipient?.flag || '🌐';
     const numeric = Number(sendAmount);
     if (!Number.isFinite(numeric) || numeric <= 0) {
       setSendError('Enter a valid amount greater than 0.');
@@ -480,12 +575,12 @@ export default function App() {
     setSendError(null);
     try {
       const res = await kugoApi.sendPayment({
-        toHandle: selectedRecipient.handle,
+        toHandle: recipientHandle,
         amountLocal: numeric,
         fromCurrency: sendCurrency,
-        toCurrency: selectedRecipient.homeCurrency,
+        toCurrency: targetCurrency,
         asset: sendAsset,
-        memo: sendMemo || `Instant transfer · ${me.flag} → ${selectedRecipient.flag}`,
+        memo: sendMemo || `Instant transfer · ${me.flag} → ${targetFlag}`,
         method: sendMethod,
         invoiceAddress: pendingInvoiceAddr,
       });
@@ -654,7 +749,7 @@ export default function App() {
   return (
     <div className="h-screen w-full overflow-hidden flex bg-app-canvas text-slate-900">
       {toast && (
-        <div className="fixed top-4 right-4 z-50 flex items-center gap-2 rounded-2xl border border-amber-200 bg-slate-900 px-4 py-3 text-xs font-bold text-white shadow-xl max-w-[90vw]">
+        <div className="fixed bottom-20 lg:bottom-6 right-4 z-50 flex items-center gap-2 rounded-2xl border border-amber-200 bg-slate-900 px-4 py-3 text-xs font-bold text-white shadow-xl max-w-[90vw]">
           <CheckCircle2 className="h-4 w-4 text-amber-400 shrink-0" />
           <span className="truncate">{toast}</span>
         </div>
@@ -734,27 +829,27 @@ export default function App() {
             </span>
           </div>
 
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
             {me && (
               <button
                 type="button"
                 onClick={() => setScannerOpen(true)}
-                className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-2.5 sm:px-3 py-2 text-xs font-bold text-slate-700 hover:bg-slate-50 transition"
+                className="hidden sm:inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-bold text-slate-700 hover:bg-slate-50 transition"
                 aria-label="Scan QR"
               >
                 <QrCode className="h-4 w-4 text-amber-600" />
-                <span className="hidden sm:inline">Scan QR</span>
+                <span>Scan QR</span>
               </button>
             )}
 
             <button
               type="button"
               onClick={() => setWalletModalOpen(true)}
-              className="inline-flex items-center gap-1.5 rounded-xl bg-slate-900 px-3 sm:px-3.5 py-2 text-xs font-bold text-white hover:bg-slate-800 transition"
+              className="inline-flex items-center gap-1.5 rounded-xl bg-slate-900 px-2.5 sm:px-3.5 py-1.5 sm:py-2 text-[11px] sm:text-xs font-bold text-white hover:bg-slate-800 transition"
             >
               <Wallet className="h-3.5 w-3.5 text-amber-400 shrink-0" />
-              <span className="max-w-[96px] sm:max-w-none truncate">
-                {wallet ? shortHash(wallet.address, 6, 4) : 'Connect Wallet'}
+              <span className="max-w-[78px] sm:max-w-none truncate">
+                {wallet ? shortHash(wallet.address, 5, 4) : 'Connect'}
               </span>
             </button>
 
@@ -762,10 +857,19 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => setTab('profile')}
-                className="hidden sm:inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-bold text-slate-800 hover:bg-slate-100 transition"
+                className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-2 sm:px-3 py-1.5 text-[11px] sm:text-xs font-bold text-slate-800 hover:bg-slate-100 transition"
+                aria-label="My Profile"
               >
-                <span>{me.flag}</span>
-                <span>@{me.handle}</span>
+                {me.avatarUrl ? (
+                  <img
+                    src={me.avatarUrl}
+                    alt={me.displayName}
+                    className="h-5 w-5 rounded-full object-cover border border-slate-200"
+                  />
+                ) : (
+                  <span>{me.flag}</span>
+                )}
+                <span className="max-w-[66px] sm:max-w-none truncate">@{me.handle}</span>
               </button>
             )}
           </div>
@@ -839,6 +943,22 @@ export default function App() {
                       <div className="flex flex-wrap gap-2">
                         <button
                           type="button"
+                          onClick={() => setTab('receive')}
+                          className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-xs font-bold text-slate-700 hover:bg-slate-50 transition"
+                        >
+                          <QrCode className="h-3.5 w-3.5 text-amber-600" />
+                          Receive QR
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setTab('transactions')}
+                          className="inline-flex sm:hidden items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-xs font-bold text-slate-700 hover:bg-slate-50 transition"
+                        >
+                          <ListOrdered className="h-3.5 w-3.5 text-slate-600" />
+                          History
+                        </button>
+                        <button
+                          type="button"
                           onClick={handleClaimTestnetFunds}
                           disabled={claimingFaucet}
                           className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-xs font-bold text-slate-700 hover:bg-slate-50 transition"
@@ -859,25 +979,44 @@ export default function App() {
 
                     {/* Zero-Balance Onboarding Banner (Only shown when real balance is $0) */}
                     {me.balanceUsd === 0 && me.ckbBalance === 0 && (
-                      <div className="rounded-2xl border border-amber-300 bg-amber-50 p-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
-                        <div className="text-xs text-amber-950">
-                          <strong className="font-extrabold">Your live wallet starts at $0.00 (no fake demo balance).</strong>{' '}
-                          Claim real CKB from{' '}
-                          <a
-                            href="https://faucet.nervos.org/"
-                            target="_blank"
-                            rel="noreferrer"
-                            className="underline font-bold inline-flex items-center gap-0.5"
-                          >
-                            faucet.nervos.org <ExternalLink className="h-3 w-3" />
-                          </a>{' '}
-                          or deposit Testnet RUSD to test instant Fiber transfers.
+                      <div className="rounded-2xl border border-amber-300 bg-amber-50 p-4 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3">
+                        <div className="space-y-1.5 text-xs text-amber-950 min-w-0">
+                          <div>
+                            <strong className="font-extrabold">Your live wallet starts at $0.00 (no fake demo balance).</strong>{' '}
+                            Copy your valid Nervos CKB Testnet address (<code className="font-mono font-bold">ckt1...</code>) below and paste it into{' '}
+                            <a
+                              href="https://faucet.nervos.org/"
+                              target="_blank"
+                              rel="noreferrer"
+                              className="underline font-bold inline-flex items-center gap-0.5"
+                            >
+                              faucet.nervos.org <ExternalLink className="h-3 w-3" />
+                            </a>{' '}
+                            or deposit Testnet RUSD immediately.
+                          </div>
+                          {me.ckbDepositAddress && (
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="inline-flex max-w-full items-center gap-1.5 rounded-lg border border-amber-300/80 bg-white px-2.5 py-1 font-mono text-[11px] font-semibold text-slate-800 break-all">
+                                {me.ckbDepositAddress}
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  navigator.clipboard.writeText(me.ckbDepositAddress || '');
+                                  showToast('Copied your valid ckt1... Testnet address for faucet.nervos.org');
+                                }}
+                                className="inline-flex items-center gap-1 rounded-lg border border-amber-300 bg-white px-2.5 py-1 text-[11px] font-bold text-slate-900 hover:bg-amber-100 transition shrink-0"
+                              >
+                                <Copy className="h-3 w-3" /> Copy CKB Address
+                              </button>
+                            </div>
+                          )}
                         </div>
                         <button
                           type="button"
                           onClick={handleClaimTestnetFunds}
                           disabled={claimingFaucet}
-                          className="rounded-xl bg-slate-900 px-4 py-2 text-xs font-bold text-white hover:bg-slate-800 shrink-0"
+                          className="rounded-xl bg-slate-900 px-4 py-2 text-xs font-bold text-white hover:bg-slate-800 shrink-0 self-start lg:self-center"
                         >
                           {claimingFaucet ? 'Depositing…' : 'Deposit $100 Test RUSD'}
                         </button>
@@ -963,7 +1102,7 @@ export default function App() {
 
                     {/* 2-Column Mid Row */}
                     <div className="grid gap-5 lg:grid-cols-12">
-                      <div className="app-card rounded-3xl p-5 sm:p-6 lg:col-span-7">
+                      <div className="app-card rounded-3xl p-5 sm:p-6 lg:col-span-7 min-w-0">
                         <div className="flex items-center justify-between">
                           <h3 className="text-sm font-extrabold text-slate-900">Live etra Exchange Rates</h3>
                           <span className="rounded-full bg-emerald-50 border border-emerald-200 px-2.5 py-0.5 text-[10px] font-bold text-emerald-700">
@@ -989,7 +1128,7 @@ export default function App() {
                         </div>
                       </div>
 
-                      <div className="app-card rounded-3xl p-5 sm:p-6 lg:col-span-5 flex flex-col justify-between">
+                      <div className="app-card rounded-3xl p-5 sm:p-6 lg:col-span-5 min-w-0 flex flex-col justify-between">
                         <div>
                           <div className="flex items-center justify-between">
                             <h3 className="text-sm font-extrabold text-slate-900">Your Personal Pay Link</h3>
@@ -1258,7 +1397,7 @@ export default function App() {
                 {/* ==================== SEND MONEY ==================== */}
                 {tab === 'send' && (
                   <div className="grid gap-6 lg:grid-cols-12">
-                    <div className="app-card rounded-3xl p-5 lg:col-span-5">
+                    <div className="app-card rounded-3xl p-5 lg:col-span-5 min-w-0">
                       <div className="flex items-center justify-between">
                         <h2 className="text-base font-extrabold text-slate-900">1. Pick Recipient</h2>
                         <button
@@ -1290,6 +1429,7 @@ export default function App() {
                               type="button"
                               onClick={() => {
                                 setSelectedRecipient(peer);
+                                setManualHandleInput('');
                                 setSendMethod('handle');
                                 setPendingInvoiceAddr(undefined);
                               }}
@@ -1300,11 +1440,19 @@ export default function App() {
                               }`}
                             >
                               <div className="flex items-center gap-3 min-w-0">
-                                <div
-                                  className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl bg-gradient-to-br ${peer.avatarGradient} text-xs font-bold text-white`}
-                                >
-                                  {peer.displayName.slice(0, 2).toUpperCase()}
-                                </div>
+                                {peer.avatarUrl ? (
+                                  <img
+                                    src={peer.avatarUrl}
+                                    alt={peer.displayName}
+                                    className="h-10 w-10 shrink-0 rounded-2xl object-cover border border-slate-200"
+                                  />
+                                ) : (
+                                  <div
+                                    className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl bg-gradient-to-br ${peer.avatarGradient} text-xs font-bold text-white`}
+                                  >
+                                    {peer.displayName.slice(0, 2).toUpperCase()}
+                                  </div>
+                                )}
                                 <div className="min-w-0">
                                   <div className="flex items-center gap-1.5">
                                     <span className="text-sm font-bold text-slate-900 truncate">{peer.displayName}</span>
@@ -1323,10 +1471,44 @@ export default function App() {
                             </button>
                           );
                         })}
+                        {filteredDirectory.length === 0 && (
+                          <div className="rounded-2xl border border-dashed border-slate-200 bg-slate-50 p-5 text-center space-y-3">
+                            <p className="text-xs font-bold text-slate-700">
+                              No other registered etra users found yet.
+                            </p>
+                            <p className="text-[11px] text-slate-500 leading-relaxed">
+                              Share etra with a friend or type their registered <strong className="text-slate-700">@handle</strong> directly below:
+                            </p>
+                            <input
+                              type="text"
+                              value={manualHandleInput}
+                              onChange={(e) => {
+                                setManualHandleInput(e.target.value);
+                                setSelectedRecipient(null);
+                              }}
+                              placeholder="Type recipient @handle (e.g. @amara)"
+                              className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs text-slate-900 focus:border-amber-400 focus:outline-none"
+                            />
+                          </div>
+                        )}
                       </div>
                     </div>
 
-                    <form onSubmit={handleSendPayment} className="app-card rounded-3xl p-5 sm:p-6 lg:col-span-7 space-y-5">
+                    <form onSubmit={handleSendPayment} className="app-card rounded-3xl p-5 sm:p-6 lg:col-span-7 min-w-0 space-y-5">
+                      {channels.filter((c) => c.state === 'CHANNEL_READY').length === 0 && (
+                        <div className="rounded-2xl border border-amber-300 bg-amber-50 p-3.5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5">
+                          <div className="text-xs text-amber-950">
+                            <strong className="font-bold">Open a Fiber channel first:</strong> Your account currently has 0 active payment channels.
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => setTab('channels')}
+                            className="rounded-xl bg-slate-900 px-3 py-2 text-xs font-bold text-white hover:bg-slate-800 shrink-0"
+                          >
+                            Open Fiber Channel
+                          </button>
+                        </div>
+                      )}
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <div>
                           <h2 className="text-base font-extrabold text-slate-900">2. Enter Amount &amp; Send</h2>
@@ -1465,13 +1647,13 @@ export default function App() {
 
                       <button
                         type="submit"
-                        disabled={sending || !selectedRecipient}
+                        disabled={sending || (!selectedRecipient && !manualHandleInput.trim())}
                         className="flex w-full items-center justify-center gap-2 rounded-2xl amber-pill-gradient py-3.5 text-sm font-extrabold text-slate-950 hover:opacity-95 transition shadow-md shadow-amber-500/20 disabled:opacity-50"
                       >
                         <Zap className="h-4 w-4" />
                         {sending
                           ? 'Sending via Fiber…'
-                          : `Send Instantly to @${selectedRecipient?.handle || 'recipient'}`}
+                          : `Send Instantly to @${selectedRecipient?.handle || manualHandleInput.trim().replace(/^@+/, '') || 'recipient'}`}
                       </button>
                     </form>
                   </div>
@@ -1480,7 +1662,7 @@ export default function App() {
                 {/* ==================== RECEIVE & POS ==================== */}
                 {tab === 'receive' && (
                   <div className="grid gap-6 lg:grid-cols-12">
-                    <div className="lg:col-span-5">
+                    <div className="lg:col-span-5 min-w-0">
                       <QrCard
                         value={personalQrUri}
                         title={`@${me.handle}`}
@@ -1489,7 +1671,7 @@ export default function App() {
                       />
                     </div>
 
-                    <div className="app-card rounded-3xl p-5 sm:p-6 lg:col-span-7 space-y-5">
+                    <div className="app-card rounded-3xl p-5 sm:p-6 lg:col-span-7 min-w-0 space-y-5">
                       <div>
                         <div className="inline-flex items-center gap-1.5 rounded-full border border-amber-200 bg-amber-50 px-2.5 py-0.5 text-[11px] font-bold text-amber-700">
                           <Store className="h-3 w-3" /> Merchant POS &amp; Payment Request
@@ -1567,7 +1749,7 @@ export default function App() {
                 {/* ==================== FIBER CHANNELS ==================== */}
                 {tab === 'channels' && (
                   <div className="grid gap-6 lg:grid-cols-12">
-                    <div className="space-y-4 lg:col-span-7">
+                    <div className="space-y-4 lg:col-span-7 min-w-0">
                       <div className="app-card rounded-3xl p-5 sm:p-6">
                         <div className="flex items-center justify-between">
                           <div>
@@ -1580,6 +1762,14 @@ export default function App() {
                         </div>
 
                         <div className="mt-4 space-y-3">
+                          {channels.length === 0 && (
+                            <div className="rounded-2xl border border-dashed border-slate-200 bg-slate-50/70 py-10 px-4 text-center">
+                              <p className="text-sm font-bold text-slate-700">No payment channels open yet</p>
+                              <p className="mt-1 text-xs text-slate-500">
+                                Every user starts with 0 channels. Use the form on the right to open your own real Fiber payment channel.
+                              </p>
+                            </div>
+                          )}
                           {channels.map((ch) => {
                             const localPct =
                               ch.capacityUsd > 0 ? Math.min(100, Math.round((ch.localBalanceUsd / ch.capacityUsd) * 100)) : 0;
@@ -1606,7 +1796,7 @@ export default function App() {
                                       {ch.corridorRegion} · Asset: <strong className="text-slate-800">{ch.asset}</strong>
                                     </div>
                                   </div>
-                                  {ch.state === 'CHANNEL_READY' && channels.filter((c) => c.state === 'CHANNEL_READY').length > 1 && (
+                                  {ch.state === 'CHANNEL_READY' && (
                                     <button
                                       type="button"
                                       onClick={() => handleCloseChannel(ch.channelId)}
@@ -1638,7 +1828,7 @@ export default function App() {
                       </div>
                     </div>
 
-                    <form onSubmit={handleOpenChannel} className="app-card rounded-3xl p-5 sm:p-6 lg:col-span-5 h-fit space-y-4">
+                    <form onSubmit={handleOpenChannel} className="app-card rounded-3xl p-5 sm:p-6 lg:col-span-5 min-w-0 h-fit space-y-4">
                       <div className="flex items-center gap-2.5">
                         <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-amber-500/15 text-amber-600">
                           <Plus className="h-5 w-5" />
@@ -1712,16 +1902,58 @@ export default function App() {
                   <div className="app-card rounded-3xl p-5 sm:p-6 max-w-2xl space-y-6">
                     <div className="flex flex-wrap items-center justify-between gap-4">
                       <div className="flex items-center gap-4">
-                        <div
-                          className={`flex h-14 w-14 items-center justify-center rounded-2xl bg-gradient-to-br ${me.avatarGradient} text-lg font-black text-white shadow-md`}
-                        >
-                          {me.displayName.slice(0, 2).toUpperCase()}
+                        <div className="relative">
+                          {me.avatarUrl ? (
+                            <img
+                              src={me.avatarUrl}
+                              alt={me.displayName}
+                              className="h-16 w-16 rounded-2xl object-cover border border-slate-200 shadow-md"
+                            />
+                          ) : (
+                            <div
+                              className={`flex h-16 w-16 items-center justify-center rounded-2xl bg-gradient-to-br ${me.avatarGradient} text-xl font-black text-white shadow-md`}
+                            >
+                              {me.displayName.slice(0, 2).toUpperCase()}
+                            </div>
+                          )}
+                          <label
+                            className="absolute -bottom-1.5 -right-1.5 flex h-7 w-7 cursor-pointer items-center justify-center rounded-full border-2 border-white bg-slate-900 text-white shadow hover:bg-amber-500 hover:text-slate-950 transition"
+                            title="Upload profile picture"
+                          >
+                            <Camera className="h-3.5 w-3.5" />
+                            <input
+                              type="file"
+                              accept="image/*"
+                              onChange={handleAvatarFileChange}
+                              className="hidden"
+                            />
+                          </label>
                         </div>
                         <div>
                           <h2 className="text-xl font-black text-slate-900">{me.displayName}</h2>
                           <p className="text-xs font-semibold text-slate-500">
                             @{me.handle} · {me.flag} {me.city} ({me.homeCurrency})
                           </p>
+                          <div className="mt-1.5 flex flex-wrap items-center gap-2">
+                            <label className="cursor-pointer text-[11px] font-bold text-amber-600 hover:underline">
+                              {uploadingPhoto ? 'Uploading…' : 'Upload Photo'}
+                              <input
+                                type="file"
+                                accept="image/*"
+                                onChange={handleAvatarFileChange}
+                                className="hidden"
+                              />
+                            </label>
+                            {me.avatarUrl && (
+                              <button
+                                type="button"
+                                onClick={handleRemoveAvatar}
+                                className="inline-flex items-center gap-1 text-[11px] font-semibold text-rose-600 hover:underline"
+                              >
+                                <Trash2 className="h-3 w-3" /> Remove
+                              </button>
+                            )}
+                          </div>
                         </div>
                       </div>
                       <button
@@ -1733,9 +1965,72 @@ export default function App() {
                       </button>
                     </div>
 
+                    {/* Editable Real Profile Form */}
+                    <form onSubmit={handleSaveProfile} className="space-y-4 border-t border-slate-100 pt-5">
+                      <div className="grid gap-3.5 sm:grid-cols-3">
+                        <div>
+                          <label className="text-xs font-semibold text-slate-600">Display Name</label>
+                          <input
+                            required
+                            minLength={2}
+                            maxLength={48}
+                            value={profileName}
+                            onChange={(e) => setProfileName(e.target.value)}
+                            className="mt-1 w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-900 focus:border-amber-400 focus:outline-none"
+                          />
+                        </div>
+                        <div>
+                          <label className="text-xs font-semibold text-slate-600">City</label>
+                          <input
+                            required
+                            value={profileCity}
+                            onChange={(e) => setProfileCity(e.target.value)}
+                            className="mt-1 w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-900 focus:border-amber-400 focus:outline-none"
+                          />
+                        </div>
+                        <div>
+                          <label className="text-xs font-semibold text-slate-600">Home Currency</label>
+                          <select
+                            value={profileCurrency}
+                            onChange={(e) => setProfileCurrency(e.target.value as CurrencyCode)}
+                            className="mt-1 w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-900 focus:border-amber-400 focus:outline-none"
+                          >
+                            {currenciesList.map((c) => (
+                              <option key={c.code} value={c.code}>
+                                {c.flag} {c.code}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                      </div>
+
+                      <label className="flex items-center justify-between rounded-2xl border border-slate-200 bg-slate-50/70 p-3.5 cursor-pointer">
+                        <div>
+                          <div className="text-xs font-bold text-slate-900">Visible in Nearby Discovery</div>
+                          <div className="text-[11px] text-slate-500">
+                            Allow nearby signed-in etra users to find @{me.handle} when scanning
+                          </div>
+                        </div>
+                        <input
+                          type="checkbox"
+                          checked={profileNearby}
+                          onChange={(e) => setProfileNearby(e.target.checked)}
+                          className="h-4 w-4 accent-amber-500"
+                        />
+                      </label>
+
+                      <button
+                        type="submit"
+                        disabled={savingProfile}
+                        className="rounded-xl amber-pill-gradient px-5 py-2.5 text-xs font-extrabold text-slate-950 hover:opacity-95 transition disabled:opacity-50"
+                      >
+                        {savingProfile ? 'Saving Changes…' : 'Save Profile Changes'}
+                      </button>
+                    </form>
+
                     <div className="grid gap-4 sm:grid-cols-2 border-t border-slate-100 pt-5">
-                      <div className="rounded-2xl bg-slate-50 p-4 border border-slate-200/80">
-                        <div className="text-[11px] font-bold uppercase text-slate-400">Connected Real Wallet</div>
+                      <div className="rounded-2xl bg-slate-50 p-4 border border-slate-200/80 min-w-0">
+                        <div className="text-[11px] font-bold uppercase text-slate-400">Connected Signer Wallet</div>
                         <div className="mt-1 text-xs font-bold text-emerald-700">
                           {me.connectedWallet?.provider || wallet?.provider}
                         </div>
@@ -1743,9 +2038,45 @@ export default function App() {
                           {me.connectedWallet?.address || wallet?.address}
                         </div>
                       </div>
-                      <div className="rounded-2xl bg-slate-50 p-4 border border-slate-200/80">
+                      <div className="rounded-2xl bg-slate-50 p-4 border border-slate-200/80 min-w-0">
                         <div className="text-[11px] font-bold uppercase text-slate-400">Fiber Node Public Key</div>
                         <div className="mt-1 font-mono text-xs text-slate-700 break-all">{me.pubkey}</div>
+                      </div>
+                      <div className="sm:col-span-2 rounded-2xl bg-amber-50/70 p-4 border border-amber-200/90 min-w-0 space-y-2">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="text-[11px] font-bold uppercase text-amber-800">
+                            CKB Testnet Faucet &amp; Deposit Address (Bech32m ckt1)
+                          </div>
+                          <div className="flex items-center gap-2">
+                            {me.ckbDepositAddress && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  navigator.clipboard.writeText(me.ckbDepositAddress || '');
+                                  showToast('Copied your valid ckt1... Testnet address');
+                                }}
+                                className="inline-flex items-center gap-1 rounded-lg border border-amber-300 bg-white px-2.5 py-1 text-[11px] font-bold text-slate-900 hover:bg-amber-100 transition"
+                              >
+                                <Copy className="h-3 w-3" /> Copy
+                              </button>
+                            )}
+                            <a
+                              href="https://faucet.nervos.org/"
+                              target="_blank"
+                              rel="noreferrer"
+                              className="inline-flex items-center gap-1 rounded-lg bg-slate-900 px-2.5 py-1 text-[11px] font-bold text-white hover:bg-slate-800 transition"
+                            >
+                              Open Faucet <ExternalLink className="h-3 w-3" />
+                            </a>
+                          </div>
+                        </div>
+                        <div className="font-mono text-xs text-slate-900 break-all">
+                          {me.ckbDepositAddress || 'Syncing CKB deposit address…'}
+                        </div>
+                        <p className="text-[11px] text-amber-900/80">
+                          Paste this <code className="font-mono font-bold">ckt1...</code> address into{' '}
+                          <span className="font-semibold">faucet.nervos.org</span> (MetaMask <code className="font-mono">0x...</code> addresses are automatically mapped to this CKB Testnet receiver).
+                        </p>
                       </div>
                     </div>
 

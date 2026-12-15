@@ -5,9 +5,10 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { z } from 'zod';
 import { CURRENCIES, calculateCorridorQuote, refreshLiveFxRates, type CurrencyCode } from './corridors.js';
+import { deriveValidCkbTestnetAddress } from './ckbAddress.js';
 import { fetchRealCkbTestnetBalance, getCkbChainStatus } from './ckbRpc.js';
 import { fiberClient } from './fiberClient.js';
-import { kugoStore, type KugoInvoice, type KugoPayment, type KugoUser } from './store.js';
+import { kugoStore, type KugoInvoice, type KugoPayment, type KugoUser, type OwnedFiberChannel } from './store.js';
 import {
   issueAuthChallenge,
   issueOnboardingTicket,
@@ -48,6 +49,18 @@ const completeProfileSchema = z.object({
   role: z.enum(['personal', 'merchant']).optional(),
 });
 
+const updateProfileSchema = z.object({
+  displayName: z.string().min(2).max(48).optional(),
+  city: z.string().min(1).max(40).optional(),
+  homeCurrency: currencyEnum.optional(),
+  nearbyActive: z.boolean().optional(),
+  avatarUrl: z
+    .string()
+    .max(450000)
+    .refine((v) => v === '' || v.startsWith('data:image/'), 'Profile photo must be an image')
+    .optional(),
+});
+
 const invoiceSchema = z.object({
   amountLocal: z.number().positive(),
   currency: currencyEnum,
@@ -84,7 +97,8 @@ function extractBearer(req: Request): string | undefined {
   return header.slice(7).trim() || undefined;
 }
 
-function requireAuth(req: AuthedRequest, res: Response, next: NextFunction) {
+async function requireAuth(req: AuthedRequest, res: Response, next: NextFunction) {
+  await kugoStore.ensureLoaded();
   const token = extractBearer(req);
   const claims = verifySessionToken(token);
   if (!claims) {
@@ -104,17 +118,19 @@ function requireAuth(req: AuthedRequest, res: Response, next: NextFunction) {
 export function createKugoApp() {
   const app = express();
   app.use(cors());
-  app.use(express.json({ limit: '1mb' }));
+  app.use(express.json({ limit: '2mb' }));
 
   // ==================== PUBLIC ENDPOINTS ====================
   app.get('/api/health', async (_req, res) => {
+    await kugoStore.ensureLoaded();
     const [node, ckb] = await Promise.all([
       fiberClient.getNodeStatus(kugoStore.channels),
       getCkbChainStatus(),
     ]);
     res.json({
       ok: true,
-      service: 'kugo-fiber-payments',
+      service: 'etra-fiber-payments',
+      storage: process.env.BLOB_READ_WRITE_TOKEN ? 'vercel_blob_cloud' : 'local_file',
       ...node,
       ckbTipBlock: ckb.tipBlockNumber,
       ckbRpcConnected: ckb.connected,
@@ -147,10 +163,11 @@ export function createKugoApp() {
     res.json({ quote });
   });
 
-  app.get('/api/directory', (req, res) => {
+  // Returns ONLY real registered etra users (zero fake seeded accounts!)
+  app.get('/api/directory', async (req, res) => {
+    await kugoStore.ensureLoaded();
     const q = typeof req.query.q === 'string' ? req.query.q : '';
     const exclude = typeof req.query.exclude === 'string' ? req.query.exclude : '';
-    // Only return safe public profile fields (never leak balances or private wallet metadata!)
     const users = kugoStore.listDirectory(q, exclude).map((u) => ({
       handle: u.handle,
       displayName: u.displayName,
@@ -161,18 +178,20 @@ export function createKugoApp() {
       role: u.role,
       merchantCategory: u.merchantCategory,
       avatarGradient: u.avatarGradient,
+      avatarUrl: u.avatarUrl,
       pubkey: u.pubkey,
       balanceUsd: 0,
       ckbBalance: 0,
       totalSavedUsd: 0,
       nearbyActive: u.nearbyActive,
-      distanceMeters: u.distanceMeters,
       verified: u.verified,
     }));
     res.json({ users });
   });
 
-  app.get('/api/nearby', (req, res) => {
+  // Returns ONLY real users who explicitly turned on Nearby visibility
+  app.get('/api/nearby', async (req, res) => {
+    await kugoStore.ensureLoaded();
     const exclude = typeof req.query.exclude === 'string' ? req.query.exclude : '';
     const peers = kugoStore.listNearby(exclude).map((u) => ({
       handle: u.handle,
@@ -182,29 +201,28 @@ export function createKugoApp() {
       city: u.city,
       flag: u.flag,
       role: u.role,
-      merchantCategory: u.merchantCategory,
       avatarGradient: u.avatarGradient,
+      avatarUrl: u.avatarUrl,
       pubkey: u.pubkey,
       balanceUsd: 0,
       ckbBalance: 0,
       totalSavedUsd: 0,
-      nearbyActive: u.nearbyActive,
-      distanceMeters: u.distanceMeters,
+      nearbyActive: true,
       verified: u.verified,
     }));
     res.json({
       peers,
-      protocol: 'Web Bluetooth + Kugo Proximity Beacon',
+      protocol: 'Web Bluetooth Hardware Scan',
     });
   });
 
-  app.get('/api/invoices/:invoiceAddress', (req, res) => {
+  app.get('/api/invoices/:invoiceAddress', async (req, res) => {
+    await kugoStore.ensureLoaded();
     const inv = kugoStore.invoices.get(req.params.invoiceAddress);
     if (!inv) {
       res.status(404).json({ error: 'Fiber invoice not found' });
       return;
     }
-    // Never expose the secret HTLC preimage publicly on an unpaid invoice!
     res.json({
       invoice: {
         ...inv,
@@ -214,14 +232,13 @@ export function createKugoApp() {
   });
 
   // ==================== CRYPTOGRAPHIC WALLET AUTH ====================
-  // Step 1: Server issues single-use cryptographic nonce challenge
   app.post('/api/auth/nonce', (_req, res) => {
     const challenge = issueAuthChallenge();
     res.json(challenge);
   });
 
-  // Step 2: Server cryptographically verifies wallet signature (ECDSA ecrecover) or WebAuthn attestation
   app.post('/api/auth/verify', async (req, res) => {
+    await kugoStore.ensureLoaded(true);
     const parsed = verifyProofSchema.safeParse(req.body);
     if (!parsed.success) {
       res.status(400).json({ error: 'Invalid wallet proof payload.', issues: parsed.error.issues });
@@ -236,6 +253,10 @@ export function createKugoApp() {
 
     const existing = kugoStore.findUserByWalletAddress(proof.address);
     if (existing) {
+      if (!existing.ckbDepositAddress || !existing.ckbDepositAddress.startsWith('ckt1qz')) {
+        existing.ckbDepositAddress = deriveValidCkbTestnetAddress(proof.address);
+        await kugoStore.saveSnapshot();
+      }
       const token = issueSessionToken({
         handle: existing.handle,
         walletAddress: proof.address,
@@ -254,7 +275,6 @@ export function createKugoApp() {
       return;
     }
 
-    // Verified wallet ownership, but user still needs to pick their @handle
     const onboardingTicket = issueOnboardingTicket({
       address: proof.address,
       provider: proof.provider,
@@ -272,8 +292,8 @@ export function createKugoApp() {
     });
   });
 
-  // Step 3 (New Users Only): Complete profile using server-signed onboardingTicket
   app.post('/api/auth/complete-profile', async (req, res) => {
+    await kugoStore.ensureLoaded(true);
     const parsed = completeProfileSchema.safeParse(req.body);
     if (!parsed.success) {
       res.status(400).json({ error: 'Please enter a valid @handle, display name, and currency.' });
@@ -297,9 +317,12 @@ export function createKugoApp() {
     }
 
     const meta = CURRENCIES[parsed.data.homeCurrency];
-    const onChain = await fetchRealCkbTestnetBalance(verifiedWallet.address);
+    const ckbDepositAddr = verifiedWallet.address.startsWith('ckt1')
+      ? verifiedWallet.address
+      : deriveValidCkbTestnetAddress(verifiedWallet.address);
+    const onChain = await fetchRealCkbTestnetBalance(ckbDepositAddr);
 
-    const user = kugoStore.registerWalletUser({
+    const user = await kugoStore.registerWalletUser({
       handle: cleanHandle,
       displayName: parsed.data.displayName,
       homeCurrency: parsed.data.homeCurrency,
@@ -332,11 +355,16 @@ export function createKugoApp() {
     res.json({ ok: true });
   });
 
-  // ==================== PROTECTED ENDPOINTS (Require Valid Bearer Token!) ====================
+  // ==================== PROTECTED ENDPOINTS ====================
   app.get('/api/me', requireAuth, async (req: AuthedRequest, res) => {
     const user = req.authUser!;
+    if (!user.ckbDepositAddress) {
+      user.ckbDepositAddress = deriveValidCkbTestnetAddress(user.connectedWallet?.address || user.handle);
+      await kugoStore.saveSnapshot();
+    }
+    const userChannels = kugoStore.getChannelsForHandle(user.handle);
     const [node, ckb] = await Promise.all([
-      fiberClient.getNodeStatus(kugoStore.channels),
+      fiberClient.getNodeStatus(userChannels),
       getCkbChainStatus(),
     ]);
     const payments = kugoStore.getPaymentsForHandle(user.handle);
@@ -347,29 +375,53 @@ export function createKugoApp() {
         ckbTipBlock: ckb.tipBlockNumber,
         ckbRpcConnected: ckb.connected,
       },
-      channels: kugoStore.channels,
+      channels: userChannels,
       payments,
     });
   });
 
+  // Update real profile (including real profile picture upload!)
+  app.patch('/api/users/me/profile', requireAuth, async (req: AuthedRequest, res) => {
+    const parsed = updateProfileSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Invalid profile update', issues: parsed.error.issues });
+      return;
+    }
+    const user = req.authUser!;
+    if (parsed.data.displayName !== undefined) user.displayName = parsed.data.displayName.trim();
+    if (parsed.data.city !== undefined) user.city = parsed.data.city.trim();
+    if (parsed.data.homeCurrency !== undefined) {
+      const meta = CURRENCIES[parsed.data.homeCurrency];
+      user.homeCurrency = parsed.data.homeCurrency;
+      user.country = meta.country;
+      user.flag = meta.flag;
+    }
+    if (parsed.data.nearbyActive !== undefined) user.nearbyActive = parsed.data.nearbyActive;
+    if (parsed.data.avatarUrl !== undefined) {
+      user.avatarUrl = parsed.data.avatarUrl || undefined;
+    }
+    await kugoStore.saveSnapshot();
+    res.json({ user });
+  });
+
   app.post('/api/users/me/sync-chain', requireAuth, async (req: AuthedRequest, res) => {
     const user = req.authUser!;
-    const addr = user.connectedWallet?.address || '';
+    const addr = user.ckbDepositAddress || user.connectedWallet?.address || '';
     const onChain = await fetchRealCkbTestnetBalance(addr);
     if (onChain.verifiedOnChain) {
       user.ckbBalance = onChain.ckbBalance;
       if (user.connectedWallet) user.connectedWallet.verifiedOnChain = true;
-      kugoStore.saveSnapshot();
+      await kugoStore.saveSnapshot();
     }
     res.json({ user, onChain });
   });
 
-  app.post('/api/users/me/faucet', requireAuth, (req: AuthedRequest, res) => {
+  app.post('/api/users/me/faucet', requireAuth, async (req: AuthedRequest, res) => {
     const user = req.authUser!;
     const amountUsd = Math.min(500, Math.max(10, Number(req.body?.amountUsd || 100)));
     user.balanceUsd = Number((user.balanceUsd + amountUsd).toFixed(2));
     user.ckbBalance = Number((user.ckbBalance + 2500).toFixed(2));
-    kugoStore.saveSnapshot();
+    await kugoStore.saveSnapshot();
     res.json({
       user,
       creditedUsd: amountUsd,
@@ -383,32 +435,35 @@ export function createKugoApp() {
       res.status(400).json({ error: 'Invalid channel parameters', issues: parsed.error.issues });
       return;
     }
+    const user = req.authUser!;
     const peerPubkey = '03' + crypto.randomBytes(32).toString('hex');
-    const channel = await fiberClient.openChannel({
+    const baseChannel = await fiberClient.openChannel({
       peerName: parsed.data.peerName,
       peerPubkey,
       corridorRegion: parsed.data.corridorRegion,
       asset: parsed.data.asset,
       fundingUsd: parsed.data.fundingUsd,
     });
-    kugoStore.channels.unshift(channel);
-    kugoStore.saveSnapshot();
-    res.status(201).json({ channel });
+    const owned: OwnedFiberChannel = {
+      ...baseChannel,
+      ownerHandle: user.handle,
+    };
+    kugoStore.channels.unshift(owned);
+    await kugoStore.saveSnapshot();
+    res.status(201).json({ channel: owned });
   });
 
-  app.post('/api/channels/:channelId/close', requireAuth, (req: AuthedRequest, res) => {
-    const ch = kugoStore.channels.find((c) => c.channelId === req.params.channelId);
+  app.post('/api/channels/:channelId/close', requireAuth, async (req: AuthedRequest, res) => {
+    const user = req.authUser!;
+    const ch = kugoStore.channels.find(
+      (c) => c.channelId === req.params.channelId && c.ownerHandle === user.handle
+    );
     if (!ch) {
       res.status(404).json({ error: 'Channel not found' });
       return;
     }
-    const openCount = kugoStore.channels.filter((c) => c.state === 'CHANNEL_READY').length;
-    if (ch.state === 'CHANNEL_READY' && openCount <= 1) {
-      res.status(409).json({ error: 'Keep at least one active Fiber channel open so you can send money.' });
-      return;
-    }
     ch.state = 'CLOSED';
-    kugoStore.saveSnapshot();
+    await kugoStore.saveSnapshot();
     res.json({ channel: ch });
   });
 
@@ -430,7 +485,7 @@ export function createKugoApp() {
     const fiberInv = await fiberClient.createInvoice({
       amountUnits: quote.shannonsOrBaseUnits,
       asset: parsed.data.asset,
-      description: parsed.data.memo || `Pay @${recipient.handle} via Kugo Fiber`,
+      description: parsed.data.memo || `Pay @${recipient.handle} via etra Fiber`,
     });
 
     const invoice: KugoInvoice = {
@@ -451,7 +506,7 @@ export function createKugoApp() {
     };
 
     kugoStore.invoices.set(invoice.invoiceAddress, invoice);
-    kugoStore.saveSnapshot();
+    await kugoStore.saveSnapshot();
     res.status(201).json({ invoice });
   });
 
@@ -462,11 +517,10 @@ export function createKugoApp() {
       return;
     }
 
-    // Sender is ALWAYS derived from the verified Bearer session — impossible to spoof!
     const sender = req.authUser!;
     const recipient = kugoStore.getUser(parsed.data.toHandle);
     if (!recipient) {
-      res.status(404).json({ error: 'Recipient @handle not found' });
+      res.status(404).json({ error: 'Recipient @handle not found. They must sign up on etra first.' });
       return;
     }
     if (sender.handle === recipient.handle) {
@@ -489,7 +543,20 @@ export function createKugoApp() {
         return;
       }
     } else if (quote.usdAmount + quote.kugoFeeUsd > sender.balanceUsd) {
-      res.status(400).json({ error: 'Not enough RUSD balance. Deposit Testnet RUSD to your Fiber channel first.' });
+      res.status(400).json({ error: 'Not enough RUSD balance. Deposit Testnet RUSD first.' });
+      return;
+    }
+
+    const myChannels = kugoStore.getChannelsForHandle(sender.handle);
+    const activeChannel =
+      myChannels.find(
+        (c) => c.state === 'CHANNEL_READY' && c.asset === parsed.data.asset && c.localBalanceUsd >= quote.usdAmount
+      ) || myChannels.find((c) => c.state === 'CHANNEL_READY');
+
+    if (!activeChannel) {
+      res.status(409).json({
+        error: 'You have no open Fiber payment channel yet. Open a channel on the Fiber Channels page first.',
+      });
       return;
     }
 
@@ -509,22 +576,11 @@ export function createKugoApp() {
       const fresh = await fiberClient.createInvoice({
         amountUnits: quote.shannonsOrBaseUnits,
         asset: parsed.data.asset,
-        description: parsed.data.memo || `Kugo transfer @${sender.handle} -> @${recipient.handle}`,
+        description: parsed.data.memo || `etra transfer @${sender.handle} -> @${recipient.handle}`,
       });
       invoiceAddress = fresh.invoiceAddress;
       paymentHash = fresh.paymentHash;
       preimage = fresh.preimage;
-    }
-
-    const activeChannel =
-      kugoStore.channels.find(
-        (c) => c.state === 'CHANNEL_READY' && c.asset === parsed.data.asset && c.localBalanceUsd >= quote.usdAmount
-      ) ||
-      kugoStore.channels.find((c) => c.state === 'CHANNEL_READY');
-
-    if (!activeChannel) {
-      res.status(409).json({ error: 'No active Fiber payment channel available. Open a channel first.' });
-      return;
     }
 
     const settled = await fiberClient.sendPayment({
@@ -560,7 +616,7 @@ export function createKugoApp() {
     }
 
     const payment: KugoPayment = {
-      id: `kug_tx_${crypto.randomBytes(3).toString('hex')}`,
+      id: `etra_tx_${crypto.randomBytes(3).toString('hex')}`,
       fromHandle: sender.handle,
       toHandle: recipient.handle,
       fromCurrency: parsed.data.fromCurrency,
@@ -586,7 +642,7 @@ export function createKugoApp() {
     };
 
     kugoStore.payments.unshift(payment);
-    kugoStore.saveSnapshot();
+    await kugoStore.saveSnapshot();
 
     res.status(201).json({
       payment,
@@ -617,6 +673,6 @@ if (isMain) {
   const port = Number(process.env.PORT || 4200);
   const app = createKugoApp();
   app.listen(port, () => {
-    console.log(`Kugo Fiber Payment server listening on http://localhost:${port}`);
+    console.log(`etra Fiber Payment server listening on http://localhost:${port}`);
   });
 }

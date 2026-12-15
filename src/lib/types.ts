@@ -40,7 +40,9 @@ export interface KugoUser {
   role: 'personal' | 'merchant';
   merchantCategory?: string;
   avatarGradient: string;
+  avatarUrl?: string;
   pubkey: string;
+  ckbDepositAddress?: string;
   balanceUsd: number;
   ckbBalance: number;
   totalSavedUsd: number;

@@ -89,6 +89,17 @@ export const kugoApi = {
       '/api/users/me/sync-chain',
       { method: 'POST' }
     ),
+  updateProfile: (body: {
+    displayName?: string;
+    city?: string;
+    homeCurrency?: CurrencyCode;
+    nearbyActive?: boolean;
+    avatarUrl?: string;
+  }) =>
+    apiJson<{ user: KugoUser }>('/api/users/me/profile', {
+      method: 'PATCH',
+      body: JSON.stringify(body),
+    }),
   requestTestnetFaucet: (amountUsd = 100) =>
     apiJson<{ user: KugoUser; creditedUsd: number; creditedCkb: number }>('/api/users/me/faucet', {
       method: 'POST',

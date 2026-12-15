@@ -2,9 +2,10 @@ import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import { calculateCorridorQuote, CURRENCIES } from './corridors.js';
 import { FiberRpcClient } from './fiberClient.js';
+import { deriveValidCkbTestnetAddress, verifyBech32mCkbAddress } from './ckbAddress.js';
 
 async function run() {
-  console.log('Running Kugo Unit Test Suite...');
+  console.log('Running etra Unit Test Suite...');
 
   // 1. All 8 global corridors exist with valid FX rates
   assert.ok(Object.keys(CURRENCIES).length >= 8, 'Should support at least 8 currency rails');
@@ -61,7 +62,17 @@ async function run() {
   assert.equal(badRes.status, 'Failed', 'Tampered HTLC preimage MUST fail');
   console.log('  ✓ 4. Fiber HTLC payment verification (valid succeeds, tampered fails) validated');
 
-  console.log('\nALL 4 KUGO UNIT TESTS PASSED!');
+  // 5. Bech32m CKB2021 Testnet address encoder produces faucet-valid ckt1... addresses
+  const evmMapped = deriveValidCkbTestnetAddress('0x742d35Cc6634C0532925a3b844Bc9e7595f0bEb0');
+  const passkeyMapped = deriveValidCkbTestnetAddress('passkey-alice-credential-id');
+  assert.ok(evmMapped.startsWith('ckt1q'), 'Derived EVM CKB address must start with ckt1q');
+  assert.ok(passkeyMapped.startsWith('ckt1q'), 'Derived Passkey CKB address must start with ckt1q');
+  assert.equal(verifyBech32mCkbAddress(evmMapped), true, 'Derived EVM CKB address must pass Bech32m checksum');
+  assert.equal(verifyBech32mCkbAddress(passkeyMapped), true, 'Derived Passkey CKB address must pass Bech32m checksum');
+  assert.equal(verifyBech32mCkbAddress(evmMapped.slice(0, -1) + (evmMapped.endsWith('a') ? 'b' : 'a')), false, 'Corrupted checksum must fail');
+  console.log('  ✓ 5. Bech32m CKB2021 Testnet deposit address encoding & checksum verification validated');
+
+  console.log('\nALL 5 ETRA UNIT TESTS PASSED!');
 }
 
 run().catch((err) => {

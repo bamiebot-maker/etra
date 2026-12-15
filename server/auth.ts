@@ -1,11 +1,14 @@
 import crypto from 'node:crypto';
 import { recoverMessageAddress, isAddress } from 'viem';
+import { deriveValidCkbTestnetAddress } from './ckbAddress.js';
 
 const SESSION_SECRET =
   process.env.SESSION_SECRET ||
   crypto
     .createHash('sha256')
-    .update(`kugo-fiber-session-${process.env.VERCEL_PROJECT_ID || 'local-dev-secret-v1'}`)
+    .update(
+      `etra-fiber-session-${process.env.BLOB_READ_WRITE_TOKEN || process.env.VERCEL_PROJECT_ID || 'local-dev-secret-v1'}`
+    )
     .digest('hex');
 
 const NONCE_TTL_MS = 5 * 60 * 1000; // 5 minutes
@@ -182,9 +185,8 @@ export async function verifyWalletProof(input: {
         return { ok: false, error: 'Invalid passkey credential ID.' };
       }
 
-      // Derive deterministic CKB Pudge Testnet address strictly SERVER-SIDE
-      const digest = crypto.createHash('sha256').update(rawIdBytes).digest('hex');
-      const serverDerivedAddress = `ckt1qzda0cr08m85hc8jlnfp3zer7xulejywt49kt2rr0vthywaa50xwsq${digest.slice(0, 34)}`;
+      // Derive valid Bech32m-checksummed CKB Pudge Testnet address strictly SERVER-SIDE
+      const serverDerivedAddress = deriveValidCkbTestnetAddress(rawIdBytes.toString('hex'));
 
       return {
         ok: true,

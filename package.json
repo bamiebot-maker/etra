@@ -15,6 +15,7 @@
     "test:e2e": "tsx server/test-e2e.ts"
   },
   "dependencies": {
+    "@vercel/blob": "^2.9.0",
     "cors": "^2.8.5",
     "express": "^5.1.0",
     "jsqr": "^1.4.0",

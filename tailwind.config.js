@@ -1,6 +1,18 @@
 /** @type {import('tailwindcss').Config} */
 export default {
   content: ['./index.html', './src/**/*.{js,ts,jsx,tsx}'],
+  safelist: [
+    'from-amber-500',
+    'to-orange-600',
+    'from-emerald-500',
+    'to-teal-600',
+    'from-sky-500',
+    'to-blue-600',
+    'from-violet-500',
+    'to-indigo-600',
+    'from-rose-500',
+    'to-pink-600',
+  ],
   theme: {
     extend: {
       fontFamily: {

@@ -1,7 +1,8 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
+import { list, put } from '@vercel/blob';
+import { deriveValidCkbTestnetAddress } from './ckbAddress.js';
 import type { CurrencyCode } from './corridors.js';
 import type { FiberChannel } from './fiberClient.js';
 
@@ -15,7 +16,9 @@ export interface KugoUser {
   role: 'personal' | 'merchant';
   merchantCategory?: string;
   avatarGradient: string;
+  avatarUrl?: string;
   pubkey: string;
+  ckbDepositAddress: string;
   balanceUsd: number;
   ckbBalance: number;
   totalSavedUsd: number;
@@ -29,6 +32,10 @@ export interface KugoUser {
     verifiedOnChain?: boolean;
     connectedAt: string;
   };
+}
+
+export interface OwnedFiberChannel extends FiberChannel {
+  ownerHandle: string;
 }
 
 export interface KugoInvoice {
@@ -74,8 +81,15 @@ export interface KugoPayment {
   createdAt: string;
 }
 
+interface PersistedDbState {
+  users: KugoUser[];
+  channels: OwnedFiberChannel[];
+  invoices: KugoInvoice[];
+  payments: KugoPayment[];
+}
+
 function makePubkey(seed: string): string {
-  return '02' + crypto.createHash('sha256').update(`kugo-fiber-${seed}`).digest('hex');
+  return '02' + crypto.createHash('sha256').update(`etra-fiber-${seed}`).digest('hex');
 }
 
 const GRADIENTS = [
@@ -86,210 +100,124 @@ const GRADIENTS = [
   'from-rose-500 to-pink-600',
 ];
 
+const BLOB_STATE_KEY = 'etra-db/state.json';
+
 /**
- * Verified public recipients & merchants on the Kugo directory so connected users
- * immediately have real global corridors & nearby shops to send to.
- * Note: New user accounts are NOT pre-filled with fake balances or fake transactions.
+ * 100% Real, Zero-Fake-Data Store for etra.
+ * - Zero fake users, zero fake channels, zero fake transactions.
+ * - In production on Vercel (BLOB_READ_WRITE_TOKEN set), persists atomically to
+ *   etra's dedicated isolated Vercel Blob store (`etra-storage`) so every serverless
+ *   lambda shares live state.
+ * - Locally falls back to `data/etra-db.json` (or in-memory when KUGO_EPHEMERAL=1 for tests).
  */
-const DIRECTORY_RECIPIENTS: KugoUser[] = [
-  {
-    handle: 'budi',
-    displayName: 'Budi Santoso',
-    homeCurrency: 'IDR',
-    country: 'Indonesia',
-    city: 'Jakarta',
-    flag: '🇮🇩',
-    role: 'personal',
-    avatarGradient: 'from-sky-500 to-blue-600',
-    pubkey: makePubkey('budi'),
-    balanceUsd: 0,
-    ckbBalance: 0,
-    totalSavedUsd: 0,
-    nearbyActive: true,
-    distanceMeters: 6,
-    verified: true,
-  },
-  {
-    handle: 'amara',
-    displayName: 'Amara Okafor',
-    homeCurrency: 'NGN',
-    country: 'Nigeria',
-    city: 'Lagos',
-    flag: '🇳🇬',
-    role: 'personal',
-    avatarGradient: 'from-rose-500 to-pink-600',
-    pubkey: makePubkey('amara'),
-    balanceUsd: 0,
-    ckbBalance: 0,
-    totalSavedUsd: 0,
-    nearbyActive: true,
-    distanceMeters: 11,
-    verified: true,
-  },
-  {
-    handle: 'kopi_senja',
-    displayName: 'Kopi Senja Express',
-    homeCurrency: 'IDR',
-    country: 'Indonesia',
-    city: 'Jakarta',
-    flag: '🇮🇩',
-    role: 'merchant',
-    merchantCategory: 'Coffee & Roastery',
-    avatarGradient: 'from-amber-500 to-orange-600',
-    pubkey: makePubkey('kopi_senja'),
-    balanceUsd: 0,
-    ckbBalance: 0,
-    totalSavedUsd: 0,
-    nearbyActive: true,
-    distanceMeters: 14,
-    verified: true,
-  },
-  {
-    handle: 'zuri_cafe',
-    displayName: 'Zuri Coffee & Co-Work',
-    homeCurrency: 'NGN',
-    country: 'Nigeria',
-    city: 'Lekki, Lagos',
-    flag: '🇳🇬',
-    role: 'merchant',
-    merchantCategory: 'Cafe & Workspace',
-    avatarGradient: 'from-violet-500 to-indigo-600',
-    pubkey: makePubkey('zuri_cafe'),
-    balanceUsd: 0,
-    ckbBalance: 0,
-    totalSavedUsd: 0,
-    nearbyActive: true,
-    distanceMeters: 19,
-    verified: true,
-  },
-  {
-    handle: 'kwame',
-    displayName: 'Kwame Njoroge',
-    homeCurrency: 'KES',
-    country: 'Kenya',
-    city: 'Nairobi',
-    flag: '🇰🇪',
-    role: 'personal',
-    avatarGradient: 'from-emerald-500 to-teal-600',
-    pubkey: makePubkey('kwame'),
-    balanceUsd: 0,
-    ckbBalance: 0,
-    totalSavedUsd: 0,
-    nearbyActive: false,
-    verified: true,
-  },
-  {
-    handle: 'chloe',
-    displayName: 'Chloe Sterling',
-    homeCurrency: 'GBP',
-    country: 'United Kingdom',
-    city: 'London',
-    flag: '🇬🇧',
-    role: 'personal',
-    avatarGradient: 'from-indigo-500 to-purple-600',
-    pubkey: makePubkey('chloe'),
-    balanceUsd: 0,
-    ckbBalance: 0,
-    totalSavedUsd: 0,
-    nearbyActive: false,
-    verified: true,
-  },
-];
-
-const INITIAL_CHANNELS: FiberChannel[] = [
-  {
-    channelId: '0x8f4e2a91c3b7d60411e8f9a0b2c3d4e5f60718293a4b5c6d7e8f9a0b1c2d3e4f',
-    peerName: 'Nervos Fiber LSP · Singapore',
-    peerPubkey: '03a8d7da8d0934363dbc17f52c872e8d833016415266eabb3527439c5dd17adc6b',
-    corridorRegion: 'Africa ↔ Southeast Asia',
-    asset: 'RUSD',
-    localBalanceUsd: 500.0,
-    remoteBalanceUsd: 500.0,
-    capacityUsd: 1000.0,
-    state: 'CHANNEL_READY',
-    createdAt: new Date().toISOString(),
-    mode: 'hosted_fiber_engine',
-  },
-  {
-    channelId: '0x7c12e9a4b5f8d30199a0b1c2d3e4f5a6b7c8d9e0f1a2b3c4d5e6f7a8b9c0d1e2',
-    peerName: 'CKB Pudge Settlement Router',
-    peerPubkey: '0399887766554433221100ffeeddccbbaa99887766554433221100aabbccddeeff',
-    corridorRegion: 'Global CKB Native',
-    asset: 'CKB',
-    localBalanceUsd: 250.0,
-    remoteBalanceUsd: 250.0,
-    capacityUsd: 500.0,
-    state: 'CHANNEL_READY',
-    createdAt: new Date().toISOString(),
-    mode: 'hosted_fiber_engine',
-  },
-];
-
-class KugoStore {
-  users: Map<string, KugoUser>;
-  channels: FiberChannel[];
-  invoices: Map<string, KugoInvoice>;
-  payments: KugoPayment[];
-  private stateFile: string | null;
+class EtraStore {
+  users: Map<string, KugoUser> = new Map();
+  channels: OwnedFiberChannel[] = [];
+  invoices: Map<string, KugoInvoice> = new Map();
+  payments: KugoPayment[] = [];
+  private lastLoadMs = 0;
+  private localFile: string | null;
 
   constructor() {
-    this.users = new Map(DIRECTORY_RECIPIENTS.map((u) => [u.handle, { ...u }]));
-    this.channels = INITIAL_CHANNELS.map((c) => ({ ...c }));
-    this.invoices = new Map();
-    this.payments = []; // Zero fake transactions! Only real payments made by users.
-    this.stateFile =
+    this.localFile =
       process.env.KUGO_EPHEMERAL === '1'
         ? null
-        : process.env.VERCEL
-          ? path.join(os.tmpdir(), 'kugo-fiber-prod-v2.json')
-          : path.join(process.cwd(), 'data', 'kugo-fiber-prod-v2.json');
-    this.loadSnapshot();
-  }
-
-  private loadSnapshot() {
-    if (!this.stateFile) return;
-    try {
-      if (!fs.existsSync(this.stateFile)) return;
-      const raw = JSON.parse(fs.readFileSync(this.stateFile, 'utf8')) as {
-        users?: KugoUser[];
-        channels?: FiberChannel[];
-        invoices?: KugoInvoice[];
-        payments?: KugoPayment[];
-      };
-      if (Array.isArray(raw.users) && raw.users.length > 0) {
-        this.users = new Map(raw.users.map((u) => [u.handle, u]));
-      }
-      if (Array.isArray(raw.channels) && raw.channels.length > 0) {
-        this.channels = raw.channels;
-      }
-      if (Array.isArray(raw.invoices)) {
-        this.invoices = new Map(raw.invoices.map((i) => [i.invoiceAddress, i]));
-      }
-      if (Array.isArray(raw.payments)) {
-        this.payments = raw.payments;
-      }
-    } catch {
-      // ignore corrupted temp snapshot
+        : path.join(process.cwd(), 'data', 'etra-db.json');
+    if (this.localFile && !process.env.BLOB_READ_WRITE_TOKEN) {
+      this.loadLocalFile();
     }
   }
 
-  saveSnapshot() {
-    if (!this.stateFile) return;
-    try {
-      fs.mkdirSync(path.dirname(this.stateFile), { recursive: true });
-      fs.writeFileSync(
-        this.stateFile,
-        JSON.stringify({
-          users: Array.from(this.users.values()),
-          channels: this.channels,
-          invoices: Array.from(this.invoices.values()).slice(-100),
-          payments: this.payments.slice(0, 200),
-        }),
-        'utf8'
-      );
-    } catch {
-      // ignore read-only errors
+  private hasCloudBlob(): boolean {
+    return Boolean(process.env.BLOB_READ_WRITE_TOKEN) && process.env.KUGO_EPHEMERAL !== '1';
+  }
+
+  private applyState(raw: Partial<PersistedDbState>) {
+    if (Array.isArray(raw.users)) {
+      this.users = new Map(raw.users.map((u) => [u.handle, u]));
     }
+    if (Array.isArray(raw.channels)) {
+      this.channels = raw.channels;
+    }
+    if (Array.isArray(raw.invoices)) {
+      this.invoices = new Map(raw.invoices.map((i) => [i.invoiceAddress, i]));
+    }
+    if (Array.isArray(raw.payments)) {
+      this.payments = raw.payments;
+    }
+  }
+
+  private loadLocalFile() {
+    if (!this.localFile) return;
+    try {
+      if (!fs.existsSync(this.localFile)) return;
+      const raw = JSON.parse(fs.readFileSync(this.localFile, 'utf8')) as Partial<PersistedDbState>;
+      this.applyState(raw);
+    } catch {
+      // ignore
+    }
+  }
+
+  async ensureLoaded(force = false): Promise<void> {
+    if (!this.hasCloudBlob()) return;
+    // Refresh from cloud blob at most every 1.5s unless forced
+    if (!force && Date.now() - this.lastLoadMs < 1500) return;
+
+    try {
+      const { blobs } = await list({ prefix: BLOB_STATE_KEY, limit: 5 });
+      const match = blobs.find((b) => b.pathname === BLOB_STATE_KEY) || blobs[0];
+      if (match?.url) {
+        const res = await fetch(`${match.url}?t=${Date.now()}`, { cache: 'no-store' });
+        if (res.ok) {
+          const raw = (await res.json()) as Partial<PersistedDbState>;
+          this.applyState(raw);
+        }
+      }
+      this.lastLoadMs = Date.now();
+    } catch {
+      // keep in-memory cache if transient network error occurs
+    }
+  }
+
+  async saveSnapshot(): Promise<void> {
+    const payload: PersistedDbState = {
+      users: Array.from(this.users.values()),
+      channels: this.channels,
+      invoices: Array.from(this.invoices.values()).slice(-200),
+      payments: this.payments.slice(0, 500),
+    };
+
+    if (this.hasCloudBlob()) {
+      try {
+        await put(BLOB_STATE_KEY, JSON.stringify(payload), {
+          access: 'public',
+          addRandomSuffix: false,
+          allowOverwrite: true,
+          contentType: 'application/json',
+        });
+        this.lastLoadMs = Date.now();
+        return;
+      } catch (err) {
+        console.error('Failed to persist etra state to Vercel Blob:', err);
+      }
+    }
+
+    if (this.localFile) {
+      try {
+        fs.mkdirSync(path.dirname(this.localFile), { recursive: true });
+        fs.writeFileSync(this.localFile, JSON.stringify(payload), 'utf8');
+      } catch {
+        // ignore read-only fs
+      }
+    }
+  }
+
+  resetForTest() {
+    this.users.clear();
+    this.channels = [];
+    this.invoices.clear();
+    this.payments = [];
+    this.lastLoadMs = 0;
   }
 
   normalizeHandle(raw: string): string {
@@ -312,7 +240,7 @@ class KugoStore {
     );
   }
 
-  registerWalletUser(input: {
+  async registerWalletUser(input: {
     handle: string;
     displayName: string;
     homeCurrency: CurrencyCode;
@@ -325,7 +253,7 @@ class KugoStore {
     chainLabel?: string;
     initialCkbBalance?: number;
     verifiedOnChain?: boolean;
-  }): KugoUser {
+  }): Promise<KugoUser> {
     const clean = this.normalizeHandle(input.handle);
     const user: KugoUser = {
       handle: clean,
@@ -337,11 +265,13 @@ class KugoStore {
       role: input.role ?? 'personal',
       avatarGradient: GRADIENTS[this.users.size % GRADIENTS.length],
       pubkey: makePubkey(input.walletAddress),
-      balanceUsd: 0, // Zero fake money! Real accounts start at $0.00 until funded.
+      ckbDepositAddress: input.walletAddress.startsWith('ckt1')
+        ? input.walletAddress
+        : deriveValidCkbTestnetAddress(input.walletAddress),
+      balanceUsd: 0,
       ckbBalance: Number((input.initialCkbBalance ?? 0).toFixed(2)),
       totalSavedUsd: 0,
-      nearbyActive: true,
-      distanceMeters: 4,
+      nearbyActive: false, // Off by default until user explicitly turns on Bluetooth/Nearby
       verified: true,
       connectedWallet: {
         address: input.walletAddress.trim(),
@@ -352,7 +282,7 @@ class KugoStore {
       },
     };
     this.users.set(clean, user);
-    this.saveSnapshot();
+    await this.saveSnapshot();
     return user;
   }
 
@@ -373,9 +303,12 @@ class KugoStore {
 
   listNearby(excludeHandle?: string): KugoUser[] {
     const ex = excludeHandle ? this.normalizeHandle(excludeHandle) : '';
-    return Array.from(this.users.values())
-      .filter((u) => u.nearbyActive && u.handle !== ex)
-      .sort((a, b) => (a.distanceMeters ?? 50) - (b.distanceMeters ?? 50));
+    return Array.from(this.users.values()).filter((u) => u.nearbyActive && u.handle !== ex);
+  }
+
+  getChannelsForHandle(handle: string): OwnedFiberChannel[] {
+    const clean = this.normalizeHandle(handle);
+    return this.channels.filter((c) => c.ownerHandle === clean);
   }
 
   getPaymentsForHandle(handle: string): KugoPayment[] {
@@ -384,4 +317,4 @@ class KugoStore {
   }
 }
 
-export const kugoStore = new KugoStore();
+export const kugoStore = new EtraStore();
