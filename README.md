@@ -1,4 +1,4 @@
-# Kugo — Borderless Instant Payments & Zero-FX Corridor on Nervos Fiber Network
+# etra — Borderless Instant Payments & Zero-FX Corridor on Nervos Fiber Network
 
 > **Pay anyone in `<60ms` by `@handle`, QR code, or Nearby Tap — across Nigeria, Indonesia, Kenya, UK, Europe & beyond — without 7% Western Union fees or ugly wallet addresses.**
 
@@ -12,7 +12,7 @@ Local payment apps like **OPay/PalmPay (Nigeria)** and **QRIS/GoPay (Indonesia)*
 - **Western Union / Bank Wires:** 6.8%–8.5% fees + hidden FX spreads + 1–3 business days wait.
 - **Layer-1 Crypto:** Ugly 64-character addresses, variable gas fees, and slow block confirmations.
 
-**Kugo** solves both sides at once:
+**etra** solves both sides at once:
 1. **Universal Consumer UX (TAPP Identity Layer):** Every user gets a country-agnostic `@handle`, a personal scannable QR code, and **Nearby Tap Discovery** (Web Bluetooth + Proximity Radar) — zero blockchain jargon.
 2. **Nervos Fiber Network Settlement Rail:** Under the hood, Kugo routes **RGB++ stablecoins (`RUSD`)** and native **`CKB`** across off-chain Fiber payment channels (`open_channel` → `new_invoice` → `send_payment`) in **`<60ms`** for **`<$0.05`**, backed by Nervos CKB Layer-1 security.
 
