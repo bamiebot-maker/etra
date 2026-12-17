@@ -237,6 +237,7 @@ async function run() {
         memo: 'Real payment Alice -> Bob',
         method: 'qr',
         invoiceAddress: invData.invoice.invoiceAddress,
+        idempotencyKey: 'idem-alice-bob-001',
       }),
     });
     assert.equal(payRes.status, 201);
@@ -244,6 +245,58 @@ async function run() {
     assert.equal(payData.payment.fromHandle, alice.user.handle);
     assert.equal(payData.payment.toHandle, bob.user.handle);
     assert.equal(payData.payment.status, 'Settled');
+
+    // Duplicate payment on same PAID invoice MUST return 409 Conflict
+    const dupInvoiceRes = await fetch(`${base}/api/payments/send`, {
+      method: 'POST',
+      headers: aliceHeaders,
+      body: JSON.stringify({
+        toHandle: bob.user.handle,
+        amountLocal: 15800,
+        fromCurrency: 'NGN',
+        toCurrency: 'IDR',
+        asset: 'RUSD',
+        memo: 'Duplicate attempt',
+        method: 'qr',
+        invoiceAddress: invData.invoice.invoiceAddress,
+      }),
+    });
+    assert.equal(dupInvoiceRes.status, 409, 'Already-paid invoice MUST be rejected with 409');
+
+    // Unknown invoice MUST return 404
+    const badInvoiceRes = await fetch(`${base}/api/payments/send`, {
+      method: 'POST',
+      headers: aliceHeaders,
+      body: JSON.stringify({
+        toHandle: bob.user.handle,
+        amountLocal: 15800,
+        fromCurrency: 'NGN',
+        toCurrency: 'IDR',
+        asset: 'RUSD',
+        method: 'qr',
+        invoiceAddress: 'fibt1qnonexistentinvoice0000',
+      }),
+    });
+    assert.equal(badInvoiceRes.status, 404, 'Unknown invoice MUST be rejected with 404');
+
+    // Idempotent retry with same idempotencyKey MUST return 200 without double-charging
+    const idemReplay = await fetch(`${base}/api/payments/send`, {
+      method: 'POST',
+      headers: aliceHeaders,
+      body: JSON.stringify({
+        toHandle: bob.user.handle,
+        amountLocal: 15800,
+        fromCurrency: 'NGN',
+        toCurrency: 'IDR',
+        asset: 'RUSD',
+        method: 'qr',
+        idempotencyKey: 'idem-alice-bob-001',
+      }),
+    });
+    assert.equal(idemReplay.status, 200, 'Idempotent retry MUST return 200 without re-charging');
+    const idemData = await idemReplay.json();
+    assert.equal(idemData.payment.id, payData.payment.id);
+    assert.equal(idemData.idempotentReplay, true);
 
     const bobAfter = await fetch(`${base}/api/me`, { headers: bobHeaders }).then((r) => r.json());
     assert.ok(bobAfter.user.balanceUsd > 0, 'Recipient real balance MUST increase after settlement');

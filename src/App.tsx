@@ -1743,7 +1743,31 @@ export default function App() {
 
                 {/* ==================== NEARBY RADAR ==================== */}
                 {tab === 'nearby' && (
-                  <NearbyRadar peers={nearbyPeers} onSelectPeer={handleSelectNearbyPeer} />
+                  <NearbyRadar
+                    me={me}
+                    peers={nearbyPeers}
+                    onSelectPeer={handleSelectNearbyPeer}
+                    onToggleVisibility={async (enabled) => {
+                      try {
+                        const res = await kugoApi.updateProfile({ nearbyActive: enabled });
+                        setMe(res.user);
+                        setProfileNearby(res.user.nearbyActive);
+                        await loadPublicData(res.user.handle);
+                        showToast(
+                          enabled
+                            ? `@${res.user.handle} is now visible to nearby etra users`
+                            : 'Nearby visibility turned off'
+                        );
+                      } catch (err) {
+                        showToast(err instanceof Error ? err.message : 'Failed to update visibility');
+                      }
+                    }}
+                    onRefreshPeers={async () => {
+                      await loadPublicData(me.handle);
+                      showToast('Nearby radar refreshed');
+                    }}
+                    onOpenQrScanner={() => setScannerOpen(true)}
+                  />
                 )}
 
                 {/* ==================== FIBER CHANNELS ==================== */}

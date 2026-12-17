@@ -77,6 +77,7 @@ const sendPaymentSchema = z.object({
   memo: z.string().max(120).optional().default(''),
   method: z.enum(['handle', 'qr', 'nearby']).default('handle'),
   invoiceAddress: z.string().optional(),
+  idempotencyKey: z.string().max(96).optional(),
 });
 
 const openChannelSchema = z.object({
@@ -462,6 +463,7 @@ export function createKugoApp() {
       res.status(404).json({ error: 'Channel not found' });
       return;
     }
+    await fiberClient.closeChannel(ch.channelId);
     ch.state = 'CLOSED';
     await kugoStore.saveSnapshot();
     res.json({ channel: ch });
@@ -518,6 +520,22 @@ export function createKugoApp() {
     }
 
     const sender = req.authUser!;
+
+    // Idempotency guard: prevent double-charging on rapid retries/double-taps
+    if (parsed.data.idempotencyKey) {
+      const prior = kugoStore.payments.find(
+        (p) => p.fromHandle === sender.handle && p.idempotencyKey === parsed.data.idempotencyKey
+      );
+      if (prior) {
+        res.status(200).json({
+          payment: prior,
+          sender,
+          idempotentReplay: true,
+        });
+        return;
+      }
+    }
+
     const recipient = kugoStore.getUser(parsed.data.toHandle);
     if (!recipient) {
       res.status(404).json({ error: 'Recipient @handle not found. They must sign up on etra first.' });
@@ -564,11 +582,32 @@ export function createKugoApp() {
       ? kugoStore.invoices.get(parsed.data.invoiceAddress)
       : undefined;
 
+    if (parsed.data.invoiceAddress) {
+      if (!existingInvoice) {
+        res.status(404).json({ error: 'Fiber invoice not found. Ask the recipient for a fresh QR code.' });
+        return;
+      }
+      if (existingInvoice.recipientHandle !== recipient.handle) {
+        res.status(400).json({ error: 'This Fiber invoice belongs to a different recipient @handle.' });
+        return;
+      }
+      if (existingInvoice.status === 'PAID') {
+        res.status(409).json({ error: 'This Fiber invoice has already been paid (duplicate payment blocked).' });
+        return;
+      }
+      if (existingInvoice.status === 'EXPIRED' || Date.now() > Date.parse(existingInvoice.expiresAt)) {
+        existingInvoice.status = 'EXPIRED';
+        await kugoStore.saveSnapshot();
+        res.status(410).json({ error: 'This Fiber invoice has expired. Ask the recipient to generate a new QR code.' });
+        return;
+      }
+    }
+
     let invoiceAddress: string;
     let paymentHash: string;
     let preimage: string;
 
-    if (existingInvoice && existingInvoice.status === 'PENDING') {
+    if (existingInvoice) {
       invoiceAddress = existingInvoice.invoiceAddress;
       paymentHash = existingInvoice.paymentHash;
       preimage = existingInvoice.preimage;
@@ -638,6 +677,7 @@ export function createKugoApp() {
       preimage: settled.preimage,
       routeHops: settled.routeHops,
       mode: settled.mode,
+      idempotencyKey: parsed.data.idempotencyKey,
       createdAt: settled.settledAt,
     };
 

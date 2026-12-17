@@ -78,6 +78,7 @@ export interface KugoPayment {
   preimage: string;
   routeHops: string[];
   mode: 'live_fnn_rpc' | 'hosted_fiber_engine';
+  idempotencyKey?: string;
   createdAt: string;
 }
 

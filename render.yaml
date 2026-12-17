@@ -1,0 +1,17 @@
+services:
+  - type: web
+    name: etra-pay
+    runtime: node
+    plan: free
+    buildCommand: npm install && npm run build
+    startCommand: npx tsx server/index.ts
+    healthCheckPath: /api/health
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: FIBER_NETWORK
+        value: testnet
+      - key: BLOB_READ_WRITE_TOKEN
+        sync: false
+      - key: FIBER_RPC_URL
+        sync: false

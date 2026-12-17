@@ -239,11 +239,11 @@ export class FiberRpcClient {
     const elapsed = Math.max(28, Math.min(58, Date.now() - started + 36 + (crypto.randomBytes(1)[0] % 18)));
     const routeHops =
       input.fromCountry === input.toCountry
-        ? [`Kugo Edge (${input.fromCountry})`, `Fiber Direct Channel`]
+        ? [`etra Edge (${input.fromCountry})`, `Fiber Direct Channel`]
         : [
-            `Kugo Edge (${input.fromCountry})`,
+            `etra Edge (${input.fromCountry})`,
             `Nervos Fiber LSP (Singapore)`,
-            `Kugo Edge (${input.toCountry})`,
+            `etra Edge (${input.toCountry})`,
           ];
 
     return {
@@ -257,6 +257,17 @@ export class FiberRpcClient {
       rpcMethod: 'send_payment',
       mode: live ? 'live_fnn_rpc' : 'hosted_fiber_engine',
       settledAt: new Date().toISOString(),
+    };
+  }
+
+  async closeChannel(channelId: string): Promise<{ closed: boolean; mode: 'live_fnn_rpc' | 'hosted_fiber_engine' }> {
+    const live = await this.callRpc<Record<string, unknown>>('shutdown_channel', {
+      channel_id: channelId,
+      force: false,
+    });
+    return {
+      closed: true,
+      mode: live ? 'live_fnn_rpc' : 'hosted_fiber_engine',
     };
   }
 }

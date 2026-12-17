@@ -138,8 +138,9 @@ export const kugoApi = {
     memo?: string;
     method: 'handle' | 'qr' | 'nearby';
     invoiceAddress?: string;
+    idempotencyKey?: string;
   }) =>
-    apiJson<{ payment: KugoPayment; sender: KugoUser; channel: FiberChannel }>('/api/payments/send', {
+    apiJson<{ payment: KugoPayment; sender: KugoUser; channel?: FiberChannel }>('/api/payments/send', {
       method: 'POST',
       body: JSON.stringify(body),
     }),
